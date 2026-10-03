@@ -64,4 +64,4 @@ def bezier_connection(reference_origin: GeometryPoint, reference_destination: Ge
 
     curve = omt[:, None] ** 3 * P0 + 3 * omt[:, None] ** 2 * t[:, None] * P1 + 3 * omt[:, None] * t[:, None] ** 2 * P2 + t[:, None] ** 3 * P3
 
-    return GeometryLineString(curve)
+    return GeometryLineString(EPSG_Type.EPSG_4326, curve)
