@@ -43,36 +43,64 @@ class TrainLineMergedGeometry:
         match CAT:
             case TrainLineMergedType.ES:
                 self.distance: float = reference.end.vertex.EPSG_3857.distance(candidate.start.vertex.EPSG_3857)
-                self.start_code: str = reference.start_code
-                self.end_code: str = candidate.end_code
-                self.EPSG_4326_coordinates: list[Coordinate] = list(reference.EPSG_4326.coords) + list(candidate.EPSG_4326.coords)
                 self.is_valid: bool = self.distance <= maximum_displacement_metre and GeometryCore.are_opposite_direction_degree(
                     reference.end.bearing_degree, candidate.start.bearing_degree, maximum_angle_degree
                 )
             case TrainLineMergedType.EE:
                 self.distance: float = reference.end.vertex.EPSG_3857.distance(candidate.end.vertex.EPSG_3857)
-                self.start_code: str = reference.start_code
-                self.end_code: str = candidate.start_code
-                self.EPSG_4326_coordinates: list[Coordinate] = list(reference.EPSG_4326.coords) + list(candidate.EPSG_4326.coords)[::-1]
                 self.is_valid: bool = self.distance <= maximum_displacement_metre and GeometryCore.are_opposite_direction_degree(
                     reference.end.bearing_degree, candidate.end.bearing_degree, maximum_angle_degree
                 )
             case TrainLineMergedType.SS:
                 self.distance: float = reference.start.vertex.EPSG_3857.distance(candidate.start.vertex.EPSG_3857)
-                self.start_code: str = reference.end_code
-                self.end_code: str = candidate.end_code
-                self.EPSG_4326_coordinates: list[Coordinate] = list(reference.EPSG_4326.coords)[::-1] + list(candidate.EPSG_4326.coords)
                 self.is_valid: bool = self.distance <= maximum_displacement_metre and GeometryCore.are_opposite_direction_degree(
                     reference.start.bearing_degree, candidate.start.bearing_degree, maximum_angle_degree
                 )
             case TrainLineMergedType.SE:
                 self.distance: float = reference.start.vertex.EPSG_3857.distance(candidate.end.vertex.EPSG_3857)
-                self.start_code: str = reference.end_code
-                self.end_code: str = candidate.start_code
-                self.EPSG_4326_coordinates: list[Coordinate] = list(reference.EPSG_4326.coords)[::-1] + list(candidate.EPSG_4326.coords)[::-1]
                 self.is_valid: bool = self.distance <= maximum_displacement_metre and GeometryCore.are_opposite_direction_degree(
                     reference.start.bearing_degree, candidate.end.bearing_degree, maximum_angle_degree
                 )
+
+        if self.is_valid:
+            self.reference: TrainLineGeometryx03 = reference
+            self.candidate: TrainLineGeometryx03 = candidate
+
+    @property
+    def start_code(self) -> str:
+        match self.CAT:
+            case TrainLineMergedType.ES:
+                return self.reference.start_code
+            case TrainLineMergedType.EE:
+                return self.reference.start_code
+            case TrainLineMergedType.SS:
+                return self.reference.end_code
+            case TrainLineMergedType.SE:
+                return self.reference.end_code
+
+    @property
+    def end_code(self) -> str:
+        match self.CAT:
+            case TrainLineMergedType.ES:
+                return self.candidate.end_code
+            case TrainLineMergedType.EE:
+                return self.candidate.start_code
+            case TrainLineMergedType.SS:
+                return self.candidate.end_code
+            case TrainLineMergedType.SE:
+                return self.candidate.start_code
+
+    @property
+    def EPSG_4326_coordinates(self) -> list[Coordinate]:
+        match self.CAT:
+            case TrainLineMergedType.ES:
+                return list(self.reference.EPSG_4326.coords) + list(self.candidate.EPSG_4326.coords)
+            case TrainLineMergedType.EE:
+                return list(self.reference.EPSG_4326.coords) + list(self.candidate.EPSG_4326.coords)[::-1]
+            case TrainLineMergedType.SS:
+                return list(self.reference.EPSG_4326.coords)[::-1] + list(self.candidate.EPSG_4326.coords)
+            case TrainLineMergedType.SE:
+                return list(self.reference.EPSG_4326.coords)[::-1] + list(self.candidate.EPSG_4326.coords)[::-1]
 
 
 class TaskType(enum.IntEnum):
@@ -135,12 +163,10 @@ class MainRoutine(ApplicationModulePackage):
                 self.train_line_geometries.append(item)
 
     async def task_train_lines_merge(self) -> str:
-        self.error_ids: list[str] = []
-
         for i in self.train_line_geometries:
             if bool(i.start_code and i.end_code):
                 if i.start_code == i.end_code or i.merge_ids:
-                    self.error_ids.append(i.identifier)
+                    print(f"Item '{i.identifier}' has common origin and destination.")
                 else:
                     self.merged.append(i)
             else:
@@ -160,11 +186,12 @@ class MainRoutine(ApplicationModulePackage):
             valid_items.sort(key=lambda x: len(x.merge_ids), reverse=True)
             if not valid_items:
                 break
+
             reference: TrainLineGeometryx03 = valid_items[0]
             if not self.task_train_lines_merge_item(segments, reference):
                 is_skipping.add(reference.identifier)
 
-        self.merged = list(segments.values())
+        self.unmerged = list(segments.values())
 
     def task_train_lines_merge_item(self, segments: dict[str, TrainLineGeometryx03], reference: TrainLineGeometryx03) -> bool:
         candidates: list[TrainLineGeometryx03] = []
@@ -224,7 +251,7 @@ class MainRoutine(ApplicationModulePackage):
 
     async def task_export_train_lines_geojson(self, items: list[TrainLineGeometryx03], output_path: pathlib.Path):
         output_path.parent.mkdir(parents=True, exist_ok=True)
-        data = [{"geometry": linestring.EPSG_4326, "rotate": False} for linestring in items]
+        data = [{"geometry": i.EPSG_4326, "start": i.start_code, "end": i.end_code, "rotate": False, "merged": ",".join(i.merged_with)} for i in items]
         df = geopandas.GeoDataFrame(data, crs="EPSG:4326")
         df.to_file(output_path, driver="GeoJSON")
 
