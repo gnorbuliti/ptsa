@@ -45,7 +45,7 @@ class TrainLineMergedGeometry:
         self.CAT = CAT
         self.reference: TrainLineGeometryx03 = reference
         self.candidate: TrainLineGeometryx03 = candidate
-        self.maximum_displacement_metre:float= maximum_displacement_metre
+        self.maximum_displacement_metre: float = maximum_displacement_metre
 
         match CAT:
             case TrainLineMergedType.ES:
@@ -248,9 +248,13 @@ class MainRoutine(ApplicationModulePackage):
         distances.sort(key=lambda x: x.distance)
         nearest: TrainLineMergedGeometry = distances[0]
 
-        candidate.reset(EPSG_Type.EPSG_4326, nearest.EPSG_4326_coordinates)
-        candidate.start_code = nearest.start_code
-        candidate.end_code = nearest.end_code
+        coordinates: list[Coordinate] = nearest.EPSG_4326_coordinates
+        start_code: str = nearest.start_code
+        end_code: str = nearest.end_code
+
+        candidate.reset(EPSG_Type.EPSG_4326, coordinates)
+        candidate.start_code = start_code
+        candidate.end_code = end_code
 
         reference.merge_ids.remove(candidate.identifier)
         candidate.merge_ids.remove(reference.identifier)
