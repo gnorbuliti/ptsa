@@ -15,6 +15,13 @@ class GeometryLineString(GeometryCore[list[Coordinate], shapely.LineString]):
     def __init__(self, EPSG: EPSG_Type, coordinates: list[Coordinate], tags: dict[str, Any] | None = None):
         super().__init__(EPSG, tags)
         self.item = shapely.LineString(coordinates)
+        self._update_geometry_cache()
+
+    def reset(self, EPSG: EPSG_Type, coordinates: list[Coordinate]):
+        super().reset(EPSG, coordinates)
+        self._update_geometry_cache()
+
+    def _update_geometry_cache(self):
         self.key: bytes = self.EPSG_4326.wkb
         self.start: GeometryPointBearing = GeometryPointBearing.from_coordinates(EPSG_Type.EPSG_4326, self.EPSG_4326.coords[1], self.EPSG_4326.coords[0])
         self.end: GeometryPointBearing = GeometryPointBearing.from_coordinates(EPSG_Type.EPSG_4326, self.EPSG_4326.coords[-2], self.EPSG_4326.coords[-1])
@@ -24,7 +31,7 @@ class GeometryLineString(GeometryCore[list[Coordinate], shapely.LineString]):
         self.displacement: float = inv["s12"]
 
         mid: dict[str, float] = WGS84.Direct(self.start.vertex.EPSG_4326.y, self.start.vertex.EPSG_4326.x, inv["azi1"], self.displacement / 2)
-        self.centre = GeometryPoint(mid["lat2"], mid["lon2"], EPSG_Type.EPSG_4326)
+        self.centre: GeometryPoint = GeometryPoint(mid["lat2"], mid["lon2"], EPSG_Type.EPSG_4326)
 
     def reverse(self, in_place: bool = False) -> GeometryLineString:
         coordinates: list[Coordinate] = list(self.EPSG_4326.coords)[::-1]

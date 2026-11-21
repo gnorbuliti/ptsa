@@ -29,9 +29,5 @@ include = ["ptsa*"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 
-[tool.black]
-line-length = 200
-target-version = ["py312"]
-
 [tool.ruff]
 line-length = 200

@@ -4,6 +4,7 @@ import enum
 import math
 import pathlib
 
+import geographiclib.geodesic
 import geopandas
 import shapely
 
@@ -46,6 +47,7 @@ class TrainLineMergedGeometry:
         self.reference: TrainLineGeometryx03 = reference
         self.candidate: TrainLineGeometryx03 = candidate
         self.maximum_displacement_metre: float = maximum_displacement_metre
+        self.maximum_angle_degree: float = maximum_angle_degree
 
         match CAT:
             case TrainLineMergedType.ES:
@@ -56,6 +58,10 @@ class TrainLineMergedGeometry:
                 self.distance: float = reference.start.vertex.EPSG_3857.distance(candidate.start.vertex.EPSG_3857)
             case TrainLineMergedType.SE:
                 self.distance: float = reference.start.vertex.EPSG_3857.distance(candidate.end.vertex.EPSG_3857)
+
+    @staticmethod
+    def is_equal(reference: Coordinate, candidate: Coordinate) -> bool:
+        return all(math.isclose(a, b) for a, b in zip(reference, candidate))
 
     @property
     def start_code(self) -> str:
@@ -93,14 +99,41 @@ class TrainLineMergedGeometry:
             case TrainLineMergedType.SS:
                 reference_coordinates = list(self.reference.EPSG_4326.coords)[::-1]
                 candidate_coordinates = list(self.candidate.EPSG_4326.coords)
+                r0 = reference_coordinates[-1]
+                c0 = candidate_coordinates[0]
             case TrainLineMergedType.SE:
                 reference_coordinates = list(self.reference.EPSG_4326.coords)[::-1]
                 candidate_coordinates = list(self.candidate.EPSG_4326.coords)[::-1]
 
+        r0 = reference_coordinates[-1]
+        c0 = candidate_coordinates[0]
+        if self.is_equal(r0, c0):
+            return reference_coordinates + candidate_coordinates[1:]
+
+        while True:
+            r1 = reference_coordinates[-2]
+            c1 = candidate_coordinates[1]
+
+            bearing_r: float = geographiclib.geodesic.Geodesic.WGS84.Inverse(r1[1], r1[0], r0[1], r0[0])["azi1"]
+            bearing_rc: float = geographiclib.geodesic.Geodesic.WGS84.Inverse(r0[1], r0[0], c0[1], c0[0])["azi1"]
+            bearing_c: float = geographiclib.geodesic.Geodesic.WGS84.Inverse(c0[1], c0[0], c1[1], c1[0])["azi1"]
+
+            if GeometryPoint.are_same_direction_degree(bearing_r, bearing_rc, self.maximum_angle_degree) and GeometryPoint.are_same_direction_degree(bearing_rc, bearing_c, self.maximum_angle_degree):
+                break
+
+            r0 = r1
+            c0 = c1
+            if len(reference_coordinates) > 2:
+                reference_coordinates = reference_coordinates[:-1]
+            if len(candidate_coordinates) > 2:
+                candidate_coordinates = candidate_coordinates[1:]
+            if len(reference_coordinates) <= 2 and len(candidate_coordinates) <= 2:
+                return reference_coordinates + candidate_coordinates
+
         concatenated_coordinates = reference_coordinates + candidate_coordinates
         if len(reference_coordinates) < 2 or len(candidate_coordinates) < 2:
             return concatenated_coordinates
-        if reference_coordinates[-2] == reference_coordinates[-1] or candidate_coordinates[0] == candidate_coordinates[1]:
+        if self.is_equal(r1, r0) or self.is_equal(c0, c1):
             return concatenated_coordinates
 
         try:
@@ -269,6 +302,8 @@ class MainRoutine(ApplicationModulePackage):
 
     async def task_export_train_lines_geojson(self, items: list[TrainLineGeometryx03], output_path: pathlib.Path):
         output_path.parent.mkdir(parents=True, exist_ok=True)
+        for i in items:
+            i.simplify_geometry(SIMPLIFICATION_METRE)
         data = [{"geometry": i.EPSG_4326, "start": i.start_code, "end": i.end_code, "rotate": False, "merged": ",".join(i.merged_with)} for i in items]
         df = geopandas.GeoDataFrame(data, crs="EPSG:4326")
         df.to_file(output_path, driver="GeoJSON")
