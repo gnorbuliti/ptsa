@@ -95,3 +95,20 @@ def test_merge_ignores_nearly_degenerate_segment_endpoints() -> None:
     coordinates = merged.EPSG_4326_coordinates
     assert coordinates[0] == (0.0, 0.0)
     assert coordinates[-1] == (1.0 + 1e-9, 0.0)
+
+
+def test_merge_fallback_preserves_full_reference_when_near_endpoint_is_not_aligned() -> None:
+    reference = TrainLineGeometryx03(
+        EPSG_Type.EPSG_4326,
+        [(0.0, 0.0), (0.001, 0.0), (0.002, 0.0)],
+    )
+    candidate = TrainLineGeometryx03(
+        EPSG_Type.EPSG_4326,
+        [(0.0021, 0.001), (0.0031, 0.002)],
+    )
+    merged = TrainLineMergedGeometry(TrainLineMergedType.ES, reference, candidate, 4.0, 5.0)
+
+    coordinates = merged.EPSG_4326_coordinates
+
+    assert coordinates[:3] == [(0.0, 0.0), (0.001, 0.0), (0.002, 0.0)]
+    assert coordinates[-1] == (0.0031, 0.002)

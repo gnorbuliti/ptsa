@@ -10,6 +10,7 @@ import shapely
 
 from ptsa.geospatial.geometry.core import Coordinate
 from ptsa.geospatial.geometry.enumeration import EPSG_Type
+from ptsa.geospatial.geometry.linestring import GeometryLineString
 from ptsa.geospatial.geometry.point import GeometryPoint
 from ptsa.geospatial.geometry.tools import bezier_connection
 from ptsa.modules.sg.constants import PRECISION, SIMPLIFICATION_METRE, x03_BEZIER_POINT_SPACING_METRE, x03_MAXIMUM_ANGLE_DEGREE, x03_MAXIMUM_DISPLACEMENT_METRE
@@ -46,18 +47,72 @@ class TrainLineMergedGeometry:
         self.CAT = CAT
         self.reference: TrainLineGeometryx03 = reference
         self.candidate: TrainLineGeometryx03 = candidate
+        self.geometry: GeometryLineString | None = None
+        self.distance: float = 0.0
         self.maximum_displacement_metre: float = maximum_displacement_metre
         self.maximum_angle_degree: float = maximum_angle_degree
 
-        match CAT:
+        match self.CAT:
             case TrainLineMergedType.ES:
-                self.distance: float = reference.end.vertex.EPSG_3857.distance(candidate.start.vertex.EPSG_3857)
+                reference_coordinates = list(self.reference.EPSG_4326.coords)
+                candidate_coordinates = list(self.candidate.EPSG_4326.coords)
             case TrainLineMergedType.EE:
-                self.distance: float = reference.end.vertex.EPSG_3857.distance(candidate.end.vertex.EPSG_3857)
+                reference_coordinates = list(self.reference.EPSG_4326.coords)
+                candidate_coordinates = list(self.candidate.EPSG_4326.coords)[::-1]
             case TrainLineMergedType.SS:
-                self.distance: float = reference.start.vertex.EPSG_3857.distance(candidate.start.vertex.EPSG_3857)
+                reference_coordinates = list(self.reference.EPSG_4326.coords)[::-1]
+                candidate_coordinates = list(self.candidate.EPSG_4326.coords)
             case TrainLineMergedType.SE:
-                self.distance: float = reference.start.vertex.EPSG_3857.distance(candidate.end.vertex.EPSG_3857)
+                reference_coordinates = list(self.reference.EPSG_4326.coords)[::-1]
+                candidate_coordinates = list(self.candidate.EPSG_4326.coords)[::-1]
+
+        r0 = reference_coordinates[-1]
+        c0 = candidate_coordinates[0]
+        if self.is_equal(r0, c0):
+            self.geometry = GeometryLineString(EPSG_Type.EPSG_4326, reference_coordinates + candidate_coordinates[1:])
+            self.distance: float = self.geometry.EPSG_3857.length
+            return
+
+        while True:
+            r1 = reference_coordinates[-2]
+            c1 = candidate_coordinates[1]
+
+            bearing_r: float = geographiclib.geodesic.Geodesic.WGS84.Inverse(r1[1], r1[0], r0[1], r0[0])["azi1"]
+            bearing_rc: float = geographiclib.geodesic.Geodesic.WGS84.Inverse(r0[1], r0[0], c0[1], c0[0])["azi1"]
+            bearing_c: float = geographiclib.geodesic.Geodesic.WGS84.Inverse(c0[1], c0[0], c1[1], c1[0])["azi1"]
+
+            if GeometryPoint.are_same_direction_degree(bearing_r, bearing_rc, self.maximum_angle_degree) and GeometryPoint.are_same_direction_degree(bearing_rc, bearing_c, self.maximum_angle_degree):
+                break
+
+            r0 = r1
+            c0 = c1
+            if len(reference_coordinates) > 2:
+                reference_coordinates = reference_coordinates[:-1]
+            if len(candidate_coordinates) > 2:
+                candidate_coordinates = candidate_coordinates[1:]
+            if len(reference_coordinates) <= 2 and len(candidate_coordinates) <= 2:
+                return
+
+        if self.is_equal(r1, r0) or self.is_equal(c0, c1):
+            return
+
+        try:
+            curve = bezier_connection(
+                GeometryPoint.from_coordinate(EPSG_Type.EPSG_4326, reference_coordinates[-2]),
+                GeometryPoint.from_coordinate(EPSG_Type.EPSG_4326, reference_coordinates[-1]),
+                GeometryPoint.from_coordinate(EPSG_Type.EPSG_4326, candidate_coordinates[0]),
+                GeometryPoint.from_coordinate(EPSG_Type.EPSG_4326, candidate_coordinates[1]),
+                n=max(3, math.ceil(self.distance / x03_BEZIER_POINT_SPACING_METRE) + 1),
+            )
+            curve_coordinates = list(curve.EPSG_4326.coords)
+            if len(curve_coordinates) < 3 or not curve.EPSG_4326.is_valid or any(not math.isfinite(value) for point in curve_coordinates for value in point):
+                self.geometry = GeometryLineString(EPSG_Type.EPSG_4326, reference_coordinates + candidate_coordinates[1:])
+                self.distance: float = self.geometry.EPSG_3857.length
+        except (ArithmeticError, AttributeError, IndexError, RuntimeWarning, TypeError, ValueError, shapely.errors.GEOSException):
+            return
+
+        self.geometry = GeometryLineString(EPSG_Type.EPSG_4326, reference_coordinates + curve_coordinates[1:] + candidate_coordinates[1:])
+        self.distance: float = self.geometry.EPSG_3857.length
 
     @staticmethod
     def is_equal(reference: Coordinate, candidate: Coordinate) -> bool:
@@ -86,71 +141,6 @@ class TrainLineMergedGeometry:
                 return self.candidate.end_code
             case TrainLineMergedType.SE:
                 return self.candidate.start_code
-
-    @property
-    def EPSG_4326_coordinates(self) -> list[Coordinate]:
-        match self.CAT:
-            case TrainLineMergedType.ES:
-                reference_coordinates = list(self.reference.EPSG_4326.coords)
-                candidate_coordinates = list(self.candidate.EPSG_4326.coords)
-            case TrainLineMergedType.EE:
-                reference_coordinates = list(self.reference.EPSG_4326.coords)
-                candidate_coordinates = list(self.candidate.EPSG_4326.coords)[::-1]
-            case TrainLineMergedType.SS:
-                reference_coordinates = list(self.reference.EPSG_4326.coords)[::-1]
-                candidate_coordinates = list(self.candidate.EPSG_4326.coords)
-                r0 = reference_coordinates[-1]
-                c0 = candidate_coordinates[0]
-            case TrainLineMergedType.SE:
-                reference_coordinates = list(self.reference.EPSG_4326.coords)[::-1]
-                candidate_coordinates = list(self.candidate.EPSG_4326.coords)[::-1]
-
-        r0 = reference_coordinates[-1]
-        c0 = candidate_coordinates[0]
-        if self.is_equal(r0, c0):
-            return reference_coordinates + candidate_coordinates[1:]
-
-        while True:
-            r1 = reference_coordinates[-2]
-            c1 = candidate_coordinates[1]
-
-            bearing_r: float = geographiclib.geodesic.Geodesic.WGS84.Inverse(r1[1], r1[0], r0[1], r0[0])["azi1"]
-            bearing_rc: float = geographiclib.geodesic.Geodesic.WGS84.Inverse(r0[1], r0[0], c0[1], c0[0])["azi1"]
-            bearing_c: float = geographiclib.geodesic.Geodesic.WGS84.Inverse(c0[1], c0[0], c1[1], c1[0])["azi1"]
-
-            if GeometryPoint.are_same_direction_degree(bearing_r, bearing_rc, self.maximum_angle_degree) and GeometryPoint.are_same_direction_degree(bearing_rc, bearing_c, self.maximum_angle_degree):
-                break
-
-            r0 = r1
-            c0 = c1
-            if len(reference_coordinates) > 2:
-                reference_coordinates = reference_coordinates[:-1]
-            if len(candidate_coordinates) > 2:
-                candidate_coordinates = candidate_coordinates[1:]
-            if len(reference_coordinates) <= 2 and len(candidate_coordinates) <= 2:
-                return reference_coordinates + candidate_coordinates
-
-        concatenated_coordinates = reference_coordinates + candidate_coordinates
-        if len(reference_coordinates) < 2 or len(candidate_coordinates) < 2:
-            return concatenated_coordinates
-        if self.is_equal(r1, r0) or self.is_equal(c0, c1):
-            return concatenated_coordinates
-
-        try:
-            curve = bezier_connection(
-                GeometryPoint.from_coordinate(EPSG_Type.EPSG_4326, reference_coordinates[-2]),
-                GeometryPoint.from_coordinate(EPSG_Type.EPSG_4326, reference_coordinates[-1]),
-                GeometryPoint.from_coordinate(EPSG_Type.EPSG_4326, candidate_coordinates[0]),
-                GeometryPoint.from_coordinate(EPSG_Type.EPSG_4326, candidate_coordinates[1]),
-                n=max(3, math.ceil(self.distance / x03_BEZIER_POINT_SPACING_METRE) + 1),
-            )
-            curve_coordinates = list(curve.EPSG_4326.coords)
-            if len(curve_coordinates) < 3 or not curve.EPSG_4326.is_valid or any(not math.isfinite(value) for point in curve_coordinates for value in point):
-                return concatenated_coordinates
-        except (ArithmeticError, AttributeError, IndexError, RuntimeWarning, TypeError, ValueError, shapely.errors.GEOSException):
-            return concatenated_coordinates
-
-        return reference_coordinates + curve_coordinates[1:] + candidate_coordinates[1:]
 
 
 class TaskType(enum.IntEnum):
@@ -199,8 +189,8 @@ class MainRoutine(ApplicationModulePackage):
         df = df[df.geometry.notnull() & ~df.geometry.is_empty & df.geometry.is_valid]
         df["geometry"] = shapely.set_precision(df.geometry, grid_size=PRECISION)
         df = df[df.geometry.apply(lambda geom: not (geom.geom_type == "LineString" and len(geom.coords) <= 1))]
-        wkb = df.geometry.to_wkb()
-        df = df.loc[~wkb.duplicated()].copy()
+        # wkb = df.geometry.to_wkb()
+        # df = df.loc[~wkb.duplicated()].copy()
         for i in df.itertuples(index=False):
             if bool(i.retain):
                 item = TrainLineGeometryx03(EPSG_Type.EPSG_4326, i.geometry.coords)
@@ -247,9 +237,8 @@ class MainRoutine(ApplicationModulePackage):
         candidates: list[TrainLineGeometryx03] = []
         for i in list(reference.merge_ids):
             item: TrainLineGeometryx03 | None = segments.get(i)
-            if item is None:
+            if item is None or not self.merge(reference, item, x03_MAXIMUM_DISPLACEMENT_METRE, x03_MAXIMUM_ANGLE_DEGREE):
                 continue
-            self.merge(reference, item, x03_MAXIMUM_DISPLACEMENT_METRE, x03_MAXIMUM_ANGLE_DEGREE)
             candidates.append(item)
 
         if not candidates:
@@ -269,23 +258,24 @@ class MainRoutine(ApplicationModulePackage):
 
         return True
 
-    def merge(self, reference: TrainLineGeometryx03, candidate: TrainLineGeometryx03, maximum_displacement_metre: float, maximum_angle_degree: float):
+    def merge(self, reference: TrainLineGeometryx03, candidate: TrainLineGeometryx03, maximum_displacement_metre: float, maximum_angle_degree: float) -> bool:
         distances: list[TrainLineMergedGeometry] = [
             TrainLineMergedGeometry(TrainLineMergedType.ES, reference, candidate, maximum_displacement_metre, maximum_angle_degree),
             TrainLineMergedGeometry(TrainLineMergedType.EE, reference, candidate, maximum_displacement_metre, maximum_angle_degree),
             TrainLineMergedGeometry(TrainLineMergedType.SS, reference, candidate, maximum_displacement_metre, maximum_angle_degree),
             TrainLineMergedGeometry(TrainLineMergedType.SE, reference, candidate, maximum_displacement_metre, maximum_angle_degree),
         ]
-        distances = [i for i in distances]
+        distances = [i for i in distances if i.geometry is not None]
+        if len(distances) == 0:
+            return False
 
         distances.sort(key=lambda x: x.distance)
         nearest: TrainLineMergedGeometry = distances[0]
 
-        coordinates: list[Coordinate] = nearest.EPSG_4326_coordinates
         start_code: str = nearest.start_code
         end_code: str = nearest.end_code
 
-        candidate.reset(EPSG_Type.EPSG_4326, coordinates)
+        candidate.reset(EPSG_Type.EPSG_4326, nearest.geometry.EPSG_4326.coords)
         candidate.start_code = start_code
         candidate.end_code = end_code
 
@@ -296,9 +286,9 @@ class MainRoutine(ApplicationModulePackage):
         candidate.merged_with.add(reference.identifier)
 
         candidate.merged_with = candidate.merged_with.union(reference.merged_with)
-        reference = reference.merged_with.union(candidate.merged_with)
+        reference.merged_with = reference.merged_with.union(candidate.merged_with)
 
-        return self
+        return True
 
     async def task_export_train_lines_geojson(self, items: list[TrainLineGeometryx03], output_path: pathlib.Path):
         output_path.parent.mkdir(parents=True, exist_ok=True)
