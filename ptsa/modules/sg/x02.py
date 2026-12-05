@@ -8,8 +8,10 @@ from collections import defaultdict
 import geopandas
 import shapely
 
+from ptsa.geospatial.geometry.core import GeometryCore
 from ptsa.geospatial.geometry.enumeration import EPSG_Type
-from ptsa.modules.sg.constants import PRECISION, SIMPLIFICATION_METRE, x02_MAXIMUM_DISPLACEMENT_METRE
+from ptsa.geospatial.geometry.point import GeometryPointBearing
+from ptsa.modules.sg.constants import PRECISION, SIMPLIFICATION_METRE, x02_MAXIMUM_DISPLACEMENT_METRE, x03_MAXIMUM_ANGLE_DEGREE
 from ptsa.modules.sg.containers.train_line import TrainLineGeometry
 from ptsa.modules.sg.containers.train_station import TrainStation, TrainStationDistance, TrainStationGeometry
 from ptsa.workflow.task_manager import ApplicationModulePackage
@@ -176,6 +178,46 @@ class MainRoutine(ApplicationModulePackage):
             for index, item in enumerate(items):
                 item.identifier = f"{item.tags['OBJECTID']}_{index}"
 
+    @staticmethod
+    def split_train_line_geometry(line: TrainLineGeometry) -> list[TrainLineGeometry]:
+        coordinates = list(line.EPSG_4326.coords)
+        if len(coordinates) < 3:
+            return [line]
+
+        split_geometries: list[TrainLineGeometry] = []
+        segment_coordinates = [coordinates[0]]
+        for index in range(1, len(coordinates) - 1):
+            preceding = coordinates[index - 1]
+            vertex = coordinates[index]
+            following = coordinates[index + 1]
+            segment_coordinates.append(vertex)
+
+            if preceding[:2] == vertex[:2] or vertex[:2] == following[:2]:
+                continue
+
+            incoming = GeometryPointBearing.from_coordinates(EPSG_Type.EPSG_4326, preceding, vertex)
+            outgoing = GeometryPointBearing.from_coordinates(EPSG_Type.EPSG_4326, vertex, following)
+            if GeometryCore.are_same_direction_degree(
+                incoming.bearing_degree,
+                outgoing.bearing_degree,
+                x03_MAXIMUM_ANGLE_DEGREE,
+            ):
+                continue
+
+            segment = TrainLineGeometry(EPSG_Type.EPSG_4326, segment_coordinates)
+            segment.tags.update(line.tags)
+            split_geometries.append(segment)
+            segment_coordinates = [vertex]
+
+        segment_coordinates.append(coordinates[-1])
+        segment = TrainLineGeometry(EPSG_Type.EPSG_4326, segment_coordinates)
+        segment.tags.update(line.tags)
+        split_geometries.append(segment)
+
+        for index, segment in enumerate(split_geometries):
+            segment.identifier = f"{line.identifier}_{index}" if len(split_geometries) > 1 and line.identifier else line.identifier
+        return split_geometries
+
     async def task_export_train_lines_geojson_original(self, output_path):
         output_path.parent.mkdir(parents=True, exist_ok=True)
         data = [{"geometry": linestring.EPSG_4326, "id": linestring.identifier} for linestring in self.train_line_geometries]
@@ -227,7 +269,11 @@ class MainRoutine(ApplicationModulePackage):
                 if merge_again:
                     break
 
-        self.train_line_geometries = active
+        self.train_line_geometries = [
+            segment
+            for line in active
+            for segment in self.split_train_line_geometry(line)
+        ]
 
     async def task_train_lines_assign_train_stations(self):
         arguments = [(geometry, self.train_stations) for geometry in self.train_line_geometries]
@@ -247,8 +293,8 @@ class MainRoutine(ApplicationModulePackage):
     @staticmethod
     def task_train_line_assign_train_stations(args: tuple[TrainLineGeometry, list[TrainStation]]) -> TrainLineGeometry:
         geometry, train_stations = args
-        start_stations: list[TrainStationDistance] = TrainLineGeometry.nearest_train_stations(train_stations, geometry.start_code, x02_MAXIMUM_DISPLACEMENT_METRE)
-        end_stations: list[TrainStationDistance] = TrainLineGeometry.nearest_train_stations(train_stations, geometry.end_code, x02_MAXIMUM_DISPLACEMENT_METRE)
+        start_stations: list[TrainStationDistance] = TrainLineGeometry.nearest_train_stations(train_stations, geometry.start.vertex, x02_MAXIMUM_DISPLACEMENT_METRE)
+        end_stations: list[TrainStationDistance] = TrainLineGeometry.nearest_train_stations(train_stations, geometry.end.vertex, x02_MAXIMUM_DISPLACEMENT_METRE)
         if not start_stations and not end_stations:
             return geometry
         elif not start_stations:
