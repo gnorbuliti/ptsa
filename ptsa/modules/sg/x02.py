@@ -7,6 +7,7 @@ from collections import defaultdict
 
 import geopandas
 import shapely
+import shapely.ops
 
 from ptsa.geospatial.geometry.core import GeometryCore
 from ptsa.geospatial.geometry.enumeration import EPSG_Type
@@ -189,7 +190,61 @@ class MainRoutine(ApplicationModulePackage):
 
     @staticmethod
     def split_train_line_geometry_intersection(lines: list[TrainLineGeometry]) -> list[TrainLineGeometry]:
-        pass
+        if len(lines) < 2:
+            return lines
+
+        geometries = [line.EPSG_4326 for line in lines]
+        tree = shapely.STRtree(geometries)
+        split_points: defaultdict[int, list[shapely.Point]] = defaultdict(list)
+
+        for line_a_index, line_a in enumerate(lines):
+            intersecting_line_indices = [
+                int(line_b_index)
+                for line_b_index in tree.query(geometries[line_a_index], predicate="intersects")
+                if line_a_index != line_b_index
+            ]
+            if len(intersecting_line_indices) != 1:
+                continue
+
+            line_b_index = intersecting_line_indices[0]
+            intersection = geometries[line_a_index].intersection(geometries[line_b_index])
+            if intersection.geom_type != "Point":
+                continue
+
+            intersection_point = GeometryPoint.from_coordinate(EPSG_Type.EPSG_4326, intersection.coords[0])
+            if min(
+                intersection_point.EPSG_3857.distance(line_a.start.vertex.EPSG_3857),
+                intersection_point.EPSG_3857.distance(line_a.end.vertex.EPSG_3857),
+            ) <= x02_MAXIMUM_DISPLACEMENT_METRE_LINE_TO_LINE:
+                split_points[line_b_index].append(intersection)
+
+        result: list[TrainLineGeometry] = []
+        for line_index, line in enumerate(lines):
+            points = split_points.get(line_index)
+            if not points:
+                result.append(line)
+                continue
+
+            geometry = line.EPSG_4326
+            length = geometry.length
+            split_distances = sorted({geometry.project(point) for point in points})
+            split_distances = [distance for distance in split_distances if 0 < distance < length]
+            if not split_distances:
+                result.append(line)
+                continue
+
+            boundaries = [0.0, *split_distances, length]
+            segments = [
+                shapely.ops.substring(geometry, start, end)
+                for start, end in zip(boundaries, boundaries[1:])
+            ]
+            for segment_index, segment in enumerate(segments):
+                split_line = TrainLineGeometry(EPSG_Type.EPSG_4326, list(segment.coords))
+                split_line.identifier = f"{line.identifier}_{segment_index}" if line.identifier else ""
+                split_line.tags.update(line.tags)
+                result.append(split_line)
+
+        return result
 
     @staticmethod
     def split_train_line_geometry_direction(line: TrainLineGeometry) -> list[TrainLineGeometry]:
@@ -307,7 +362,9 @@ class MainRoutine(ApplicationModulePackage):
 
     def task_train_lines_merge_2(self) -> None:
         active = list(self.train_line_geometries)
-        while True:
+        merged:bool = True
+        while merged:
+            print(merged)
             coordinates_by_index = [list(line.EPSG_4326.coords) for line in active]
             endpoints: list[tuple[tuple[int, int], GeometryPoint]] = []
             for line_index, coordinates in enumerate(coordinates_by_index):
@@ -393,10 +450,6 @@ class MainRoutine(ApplicationModulePackage):
                 active[left_index] = combined
                 active.pop(right_index)
                 merged = True
-                break
-
-            if not merged:
-                break
 
         self.train_line_geometries = active
 

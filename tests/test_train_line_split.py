@@ -111,3 +111,59 @@ def test_train_line_merge_stage_2_connects_nearby_aligned_endpoints() -> None:
         assert len(routine.train_line_geometries) == expected_count
         if expected_count == 1:
             assert list(routine.train_line_geometries[0].EPSG_4326.coords) == [origin, first_end, second_start, end]
+
+
+def test_split_train_line_geometry_intersection_splits_crossing_line_near_endpoint() -> None:
+    line_a = TrainLineGeometry(EPSG_Type.EPSG_4326, [(0.0, 0.0), (0.001, 0.0)])
+    line_b = TrainLineGeometry(EPSG_Type.EPSG_4326, [(0.00001, -0.001), (0.00001, 0.001)])
+    line_a.identifier = "line-a"
+    line_b.identifier = "line-b"
+    line_b.tags["OBJECTID"] = "line-b"
+
+    segments = MainRoutine.split_train_line_geometry_intersection([line_a, line_b])
+
+    assert len(segments) == 3
+    assert list(segments[0].EPSG_4326.coords) == list(line_a.EPSG_4326.coords)
+    assert [list(segment.EPSG_4326.coords) for segment in segments[1:]] == [
+        [(0.00001, -0.001), (0.00001, 0.0)],
+        [(0.00001, 0.0), (0.00001, 0.001)],
+    ]
+    assert [segment.identifier for segment in segments[1:]] == ["line-b_0", "line-b_1"]
+    assert all(segment.tags == line_b.tags for segment in segments[1:])
+
+
+def test_split_train_line_geometry_intersection_rejects_another_endpoint_intersection() -> None:
+    line_a = TrainLineGeometry(EPSG_Type.EPSG_4326, [(0.0, 0.0), (0.001, 0.0)])
+    line_b = TrainLineGeometry(EPSG_Type.EPSG_4326, [(0.00001, -0.001), (0.00001, 0.001)])
+    line_c = TrainLineGeometry(EPSG_Type.EPSG_4326, [(0.001, 0.0), (0.001, 0.001)])
+
+    segments = MainRoutine.split_train_line_geometry_intersection([line_a, line_b, line_c])
+
+    assert segments == [line_a, line_b, line_c]
+
+
+def test_split_train_line_geometry_intersection_splits_diagonal_lines() -> None:
+    line_a = TrainLineGeometry(EPSG_Type.EPSG_4326, [(0.00049, 0.0), (0.00051, 0.0)])
+    line_b = TrainLineGeometry(EPSG_Type.EPSG_4326, [(0.0001, -0.001), (0.0009, 0.001)])
+
+    segments = MainRoutine.split_train_line_geometry_intersection([line_a, line_b])
+
+    assert [list(segment.EPSG_4326.coords) for segment in segments[1:]] == [
+        [(0.0001, -0.001), (0.0005, 0.0)],
+        [(0.0005, 0.0), (0.0009, 0.001)],
+    ]
+
+
+def test_split_train_line_geometry_intersection_handles_multiple_splits() -> None:
+    line_a1 = TrainLineGeometry(EPSG_Type.EPSG_4326, [(0.0003, -0.00001), (0.0003, 0.00001)])
+    line_a2 = TrainLineGeometry(EPSG_Type.EPSG_4326, [(0.0007, -0.00001), (0.0007, 0.00001)])
+    line_b = TrainLineGeometry(EPSG_Type.EPSG_4326, [(0.0, 0.0), (0.001, 0.0)])
+
+    segments = MainRoutine.split_train_line_geometry_intersection([line_a1, line_a2, line_b])
+
+    assert len(segments) == 5
+    assert [list(segment.EPSG_4326.coords) for segment in segments[2:]] == [
+        [(0.0, 0.0), (0.0003, 0.0)],
+        [(0.0003, 0.0), (0.0007, 0.0)],
+        [(0.0007, 0.0), (0.001, 0.0)],
+    ]
