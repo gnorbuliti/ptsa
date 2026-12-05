@@ -13,13 +13,12 @@ dependencies = [
     "shapely"
 ]
 [project.optional-dependencies]
-dev = [    
-    "black",
-    "build", 
-    "isort",
+dev = [
+    "build",
     "pytest",
     "ruff",
-    "setuptools"
+    "setuptools",
+    "wheel"
 ]
 
 [tool.setuptools.packages.find]
@@ -31,3 +30,6 @@ testpaths = ["tests"]
 
 [tool.ruff]
 line-length = 200
+
+[tool.ruff.lint]
+select = ["I"]

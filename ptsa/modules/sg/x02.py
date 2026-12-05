@@ -10,8 +10,8 @@ import shapely
 
 from ptsa.geospatial.geometry.core import GeometryCore
 from ptsa.geospatial.geometry.enumeration import EPSG_Type
-from ptsa.geospatial.geometry.point import GeometryPointBearing
-from ptsa.modules.sg.constants import PRECISION, SIMPLIFICATION_METRE, x02_MAXIMUM_DISPLACEMENT_METRE_LINE_TO_STATION, x03_MAXIMUM_ANGLE_DEGREE
+from ptsa.geospatial.geometry.point import GeometryPoint, GeometryPointBearing
+from ptsa.modules.sg.constants import PRECISION, SIMPLIFICATION_METRE, x02_MAXIMUM_DISPLACEMENT_METRE_LINE_TO_LINE, x02_MAXIMUM_DISPLACEMENT_METRE_LINE_TO_STATION, x03_MAXIMUM_ANGLE_DEGREE
 from ptsa.modules.sg.containers.train_line import TrainLineGeometry
 from ptsa.modules.sg.containers.train_station import TrainStation, TrainStationDistance, TrainStationGeometry
 from ptsa.workflow.task_manager import ApplicationModulePackage
@@ -28,9 +28,10 @@ class TaskType(enum.IntEnum):
     TrainStation_Export_Database = 202
 
     TrainLine_Export_GeoJSON_Original = 300
-    TrainLine_Merge = 301
-    TrainLine_AssignTrainStation = 302
-    TrainLine_Export_GeoJSON_Processed = 303
+    TrainLine_Merge_1 = 310
+    TrainLine_Merge_2 = 311
+    TrainLine_AssignTrainStation = 320
+    TrainLine_Export_GeoJSON_Processed = 330
 
 
 class MainRoutine(ApplicationModulePackage):
@@ -41,16 +42,18 @@ class MainRoutine(ApplicationModulePackage):
                 TaskType.TrainStation_Load_GeoJSON: [TaskType.TrainStation_AssignGeometry],
                 TaskType.TrainStation_AssignGeometry: [TaskType.TrainStation_Export_GeoJSON],
                 TaskType.TrainLine_Load_GeoJSON: [TaskType.TrainLine_Export_GeoJSON_Original],
-                TaskType.TrainLine_Export_GeoJSON_Original: [TaskType.TrainLine_Merge],
-                TaskType.TrainLine_Merge: [TaskType.TrainLine_AssignTrainStation],
+                TaskType.TrainLine_Export_GeoJSON_Original: [TaskType.TrainLine_Merge_1],
+                TaskType.TrainLine_Merge_1: [TaskType.TrainLine_Merge_2],
+                TaskType.TrainLine_Merge_2: [TaskType.TrainLine_AssignTrainStation],
                 TaskType.TrainLine_AssignTrainStation: [TaskType.TrainLine_Export_GeoJSON_Processed],
             },
             {
                 TaskType.TrainStation_AssignGeometry: [TaskType.TrainStation_Load_Database, TaskType.TrainStation_Load_GeoJSON],
                 TaskType.TrainStation_Export_GeoJSON: [TaskType.TrainStation_AssignGeometry],
                 TaskType.TrainLine_Export_GeoJSON_Original: [TaskType.TrainLine_Load_GeoJSON],
-                TaskType.TrainLine_Merge: [TaskType.TrainLine_Export_GeoJSON_Original],
-                TaskType.TrainLine_AssignTrainStation: [TaskType.TrainStation_AssignGeometry, TaskType.TrainLine_Merge],
+                TaskType.TrainLine_Merge_1: [TaskType.TrainLine_Export_GeoJSON_Original],
+                TaskType.TrainLine_Merge_2: [TaskType.TrainLine_Merge_1],
+                TaskType.TrainLine_AssignTrainStation: [TaskType.TrainStation_AssignGeometry, TaskType.TrainLine_Merge_2],
                 TaskType.TrainLine_Export_GeoJSON_Processed: [TaskType.TrainLine_AssignTrainStation],
             },
         )
@@ -84,8 +87,10 @@ class MainRoutine(ApplicationModulePackage):
                         self.task_add(i, self.task_export_train_station_database, database_path)
                     case TaskType.TrainLine_Export_GeoJSON_Original:
                         self.task_add(i, self.task_export_train_lines_geojson_original, train_line_output_path_original)
-                    case TaskType.TrainLine_Merge:
-                        self.task_add(i, self.task_train_lines_merge)
+                    case TaskType.TrainLine_Merge_1:
+                        self.task_add(i, self.task_train_lines_merge_1)
+                    case TaskType.TrainLine_Merge_2:
+                        self.task_add(i, self.task_train_lines_merge_2)
                     case TaskType.TrainLine_AssignTrainStation:
                         self.task_add(i, self.task_train_lines_assign_train_stations)
                     case TaskType.TrainLine_Export_GeoJSON_Processed:
@@ -178,8 +183,16 @@ class MainRoutine(ApplicationModulePackage):
             for index, item in enumerate(items):
                 item.identifier = f"{item.tags['OBJECTID']}_{index}"
 
+        self.train_line_geometries = self.split_train_line_geometry_intersection(self.train_line_geometries)
+
+        self.train_line_geometries = [segment for line in self.train_line_geometries for segment in self.split_train_line_geometry_direction(line)]
+
     @staticmethod
-    def split_train_line_geometry(line: TrainLineGeometry) -> list[TrainLineGeometry]:
+    def split_train_line_geometry_intersection(lines: list[TrainLineGeometry]) -> list[TrainLineGeometry]:
+        pass
+
+    @staticmethod
+    def split_train_line_geometry_direction(line: TrainLineGeometry) -> list[TrainLineGeometry]:
         coordinates = list(line.EPSG_4326.coords)
         if len(coordinates) < 3:
             return [line]
@@ -224,7 +237,7 @@ class MainRoutine(ApplicationModulePackage):
         df = geopandas.GeoDataFrame(data, crs="EPSG:4326")
         df.to_file(output_path, driver="GeoJSON")
 
-    async def task_train_lines_merge(self):
+    async def task_train_lines_merge_1(self):
         active = list(self.train_line_geometries)
         merge_again = True
         while merge_again:
@@ -290,11 +303,102 @@ class MainRoutine(ApplicationModulePackage):
                 if merge_again:
                     break
 
-        self.train_line_geometries = [
-            segment
-            for line in active
-            for segment in self.split_train_line_geometry(line)
-        ]
+        self.train_line_geometries = active
+
+    def task_train_lines_merge_2(self) -> None:
+        active = list(self.train_line_geometries)
+        while True:
+            coordinates_by_index = [list(line.EPSG_4326.coords) for line in active]
+            endpoints: list[tuple[tuple[int, int], GeometryPoint]] = []
+            for line_index, coordinates in enumerate(coordinates_by_index):
+                for endpoint_index, coordinate_index in ((0, 0), (-1, -1)):
+                    endpoints.append(
+                        (
+                            (line_index, endpoint_index),
+                            GeometryPoint.from_coordinate(EPSG_Type.EPSG_4326, coordinates[coordinate_index]),
+                        )
+                    )
+
+            endpoint_matches: defaultdict[tuple[int, int], list[tuple[tuple[int, int], float]]] = defaultdict(list)
+            for left_index, (left_key, left_point) in enumerate(endpoints):
+                for right_key, right_point in endpoints[left_index + 1 :]:
+                    if left_key[0] == right_key[0]:
+                        continue
+
+                    distance = left_point.EPSG_3857.distance(right_point.EPSG_3857)
+                    if distance <= x02_MAXIMUM_DISPLACEMENT_METRE_LINE_TO_LINE:
+                        endpoint_matches[left_key].append((right_key, distance))
+                        endpoint_matches[right_key].append((left_key, distance))
+
+            merged = False
+            for left_key, candidates in endpoint_matches.items():
+                if len(candidates) != 1:
+                    continue
+                right_key, distance = candidates[0]
+                if left_key >= right_key:
+                    continue
+                reverse_candidates = endpoint_matches[right_key]
+                if len(reverse_candidates) != 1 or reverse_candidates[0][0] != left_key:
+                    continue
+
+                left_index, left_endpoint = left_key
+                right_index, right_endpoint = right_key
+                left_coordinates = list(coordinates_by_index[left_index])
+                right_coordinates = list(coordinates_by_index[right_index])
+                if left_endpoint == 0:
+                    left_coordinates.reverse()
+                if right_endpoint == -1:
+                    right_coordinates.reverse()
+
+                incoming = GeometryPointBearing.from_coordinates(
+                    EPSG_Type.EPSG_4326,
+                    left_coordinates[-2],
+                    left_coordinates[-1],
+                )
+                outgoing = GeometryPointBearing.from_coordinates(
+                    EPSG_Type.EPSG_4326,
+                    right_coordinates[0],
+                    right_coordinates[1],
+                )
+                if left_coordinates[-1][:2] == right_coordinates[0][:2]:
+                    aligned = GeometryCore.are_same_direction_degree(
+                        incoming.bearing_degree,
+                        outgoing.bearing_degree,
+                        x03_MAXIMUM_ANGLE_DEGREE,
+                    )
+                    coordinates = left_coordinates + right_coordinates[1:]
+                else:
+                    connector = GeometryPointBearing.from_coordinates(
+                        EPSG_Type.EPSG_4326,
+                        left_coordinates[-1],
+                        right_coordinates[0],
+                    )
+                    aligned = GeometryCore.are_same_direction_degree(
+                        incoming.bearing_degree,
+                        connector.bearing_degree,
+                        x03_MAXIMUM_ANGLE_DEGREE,
+                    ) and GeometryCore.are_same_direction_degree(
+                        connector.bearing_degree,
+                        outgoing.bearing_degree,
+                        x03_MAXIMUM_ANGLE_DEGREE,
+                    )
+                    coordinates = left_coordinates + right_coordinates
+                if not aligned:
+                    continue
+
+                combined = TrainLineGeometry(EPSG_Type.EPSG_4326, coordinates)
+                combined.identifier = active[left_index].identifier or active[right_index].identifier
+                combined.tags.update(active[left_index].tags)
+                combined.tags.update(active[right_index].tags)
+                active[left_index] = combined
+                active.pop(right_index)
+                merged = True
+                break
+
+            if not merged:
+                break
+
+        self.train_line_geometries = active
 
     async def task_train_lines_assign_train_stations(self):
         arguments = [(geometry, self.train_stations) for geometry in self.train_line_geometries]
