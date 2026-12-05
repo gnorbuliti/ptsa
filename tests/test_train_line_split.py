@@ -54,7 +54,7 @@ def test_split_train_line_geometry_uses_fifteen_degree_turn_threshold() -> None:
         assert len(MainRoutine.split_train_line_geometry(line)) == expected_count
 
 
-def test_train_line_merge_splits_merged_geometry_before_station_assignment() -> None:
+def test_train_line_merge_preserves_sharp_turn_segments() -> None:
     line_1 = TrainLineGeometry(EPSG_Type.EPSG_4326, [(0.0, 0.0), (0.001, 0.0)])
     line_1.identifier = "line-1"
     line_2 = TrainLineGeometry(EPSG_Type.EPSG_4326, [(0.001, 0.0), (0.001, 0.001)])
@@ -68,4 +68,23 @@ def test_train_line_merge_splits_merged_geometry_before_station_assignment() -> 
         [(0.0, 0.0), (0.001, 0.0)],
         [(0.001, 0.0), (0.001, 0.001)],
     ]
-    assert [line.identifier for line in routine.train_line_geometries] == ["line-1_0", "line-1_1"]
+    assert [line.identifier for line in routine.train_line_geometries] == ["line-1", "line-2"]
+
+
+def test_train_line_merge_requires_aligned_endpoint_directions() -> None:
+    geodesic = geographiclib.geodesic.Geodesic.WGS84
+    origin = (0.0, 0.0)
+    joint_result = geodesic.Direct(origin[1], origin[0], 90.0, 100.0)
+    joint = (joint_result["lon2"], joint_result["lat2"])
+
+    for angle_degrees, expected_count in ((10.0, 1), (20.0, 2)):
+        end_result = geodesic.Direct(joint[1], joint[0], 90.0 - angle_degrees, 100.0)
+        end = (end_result["lon2"], end_result["lat2"])
+        first = TrainLineGeometry(EPSG_Type.EPSG_4326, [origin, joint])
+        second = TrainLineGeometry(EPSG_Type.EPSG_4326, [joint, end])
+        routine = MainRoutine()
+        routine.train_line_geometries = [first, second]
+
+        asyncio.run(routine.task_train_lines_merge())
+
+        assert len(routine.train_line_geometries) == expected_count

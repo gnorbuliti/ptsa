@@ -11,7 +11,7 @@ import shapely
 from ptsa.geospatial.geometry.core import GeometryCore
 from ptsa.geospatial.geometry.enumeration import EPSG_Type
 from ptsa.geospatial.geometry.point import GeometryPointBearing
-from ptsa.modules.sg.constants import PRECISION, SIMPLIFICATION_METRE, x02_MAXIMUM_DISPLACEMENT_METRE, x03_MAXIMUM_ANGLE_DEGREE
+from ptsa.modules.sg.constants import PRECISION, SIMPLIFICATION_METRE, x02_MAXIMUM_DISPLACEMENT_METRE_LINE_TO_STATION, x03_MAXIMUM_ANGLE_DEGREE
 from ptsa.modules.sg.containers.train_line import TrainLineGeometry
 from ptsa.modules.sg.containers.train_station import TrainStation, TrainStationDistance, TrainStationGeometry
 from ptsa.workflow.task_manager import ApplicationModulePackage
@@ -246,15 +246,36 @@ class MainRoutine(ApplicationModulePackage):
 
                     candidate_index = candidate_indices.pop()
                     candidate = active[candidate_index]
-                    candidate_coordinates = coordinates_by_index[candidate_index]
+                    candidate_coordinates = list(coordinates_by_index[candidate_index])
                     if joint_index == 0:
                         if joint == candidate_coordinates[0]:
                             candidate_coordinates.reverse()
+                        incoming_coordinates = candidate_coordinates[-2:]
+                        outgoing_coordinates = reference_coordinates[:2]
                         coordinates = candidate_coordinates[:-1] + reference_coordinates
                     else:
                         if joint == candidate_coordinates[-1]:
                             candidate_coordinates.reverse()
+                        incoming_coordinates = reference_coordinates[-2:]
+                        outgoing_coordinates = candidate_coordinates[:2]
                         coordinates = reference_coordinates + candidate_coordinates[1:]
+
+                    incoming = GeometryPointBearing.from_coordinates(
+                        EPSG_Type.EPSG_4326,
+                        incoming_coordinates[0],
+                        incoming_coordinates[1],
+                    )
+                    outgoing = GeometryPointBearing.from_coordinates(
+                        EPSG_Type.EPSG_4326,
+                        outgoing_coordinates[0],
+                        outgoing_coordinates[1],
+                    )
+                    if not GeometryCore.are_same_direction_degree(
+                        incoming.bearing_degree,
+                        outgoing.bearing_degree,
+                        x03_MAXIMUM_ANGLE_DEGREE,
+                    ):
+                        continue
 
                     combined = TrainLineGeometry(EPSG_Type.EPSG_4326, coordinates)
                     combined.identifier = reference.identifier or candidate.identifier
@@ -293,8 +314,8 @@ class MainRoutine(ApplicationModulePackage):
     @staticmethod
     def task_train_line_assign_train_stations(args: tuple[TrainLineGeometry, list[TrainStation]]) -> TrainLineGeometry:
         geometry, train_stations = args
-        start_stations: list[TrainStationDistance] = TrainLineGeometry.nearest_train_stations(train_stations, geometry.start.vertex, x02_MAXIMUM_DISPLACEMENT_METRE)
-        end_stations: list[TrainStationDistance] = TrainLineGeometry.nearest_train_stations(train_stations, geometry.end.vertex, x02_MAXIMUM_DISPLACEMENT_METRE)
+        start_stations: list[TrainStationDistance] = TrainLineGeometry.nearest_train_stations(train_stations, geometry.start.vertex, x02_MAXIMUM_DISPLACEMENT_METRE_LINE_TO_STATION)
+        end_stations: list[TrainStationDistance] = TrainLineGeometry.nearest_train_stations(train_stations, geometry.end.vertex, x02_MAXIMUM_DISPLACEMENT_METRE_LINE_TO_STATION)
         if not start_stations and not end_stations:
             return geometry
         elif not start_stations:
