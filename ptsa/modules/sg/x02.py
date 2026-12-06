@@ -293,6 +293,7 @@ class MainRoutine(ApplicationModulePackage):
         df.to_file(output_path, driver="GeoJSON")
 
     async def task_train_lines_merge_1(self) -> None:
+        """Merge uniquely shared, direction-aligned train-line endpoints."""
         active = list(self.train_line_geometries)
         merge_again = True
         while merge_again:
@@ -360,32 +361,48 @@ class MainRoutine(ApplicationModulePackage):
 
         self.train_line_geometries = active
 
-    def task_train_lines_merge_2(self) -> None:
+    async def task_train_lines_merge_2(self) -> None:
+        """Merge uniquely matched train-line endpoints within displacement and angle tolerances."""
         active = list(self.train_line_geometries)
         merged:bool = True
         while merged:
-            self.tracker.print_message(f"Merging train lines, remaining count: {len(active)}")
             coordinates_by_index = [list(line.EPSG_4326.coords) for line in active]
-            endpoints: list[tuple[tuple[int, int], GeometryPoint]] = []
+            endpoint_keys: list[tuple[int, int]] = []
+            endpoint_points: list[shapely.Point] = []
             for line_index, coordinates in enumerate(coordinates_by_index):
                 for endpoint_index, coordinate_index in ((0, 0), (-1, -1)):
-                    endpoints.append(
-                        (
-                            (line_index, endpoint_index),
-                            GeometryPoint.from_coordinate(EPSG_Type.EPSG_4326, coordinates[coordinate_index]),
-                        )
+                    endpoint_keys.append((line_index, endpoint_index))
+                    endpoint_points.append(
+                        GeometryPoint.from_coordinate(
+                            EPSG_Type.EPSG_4326,
+                            coordinates[coordinate_index],
+                        ).EPSG_3857
                     )
 
             endpoint_matches: defaultdict[tuple[int, int], list[tuple[tuple[int, int], float]]] = defaultdict(list)
-            for left_index, (left_key, left_point) in enumerate(endpoints):
-                for right_key, right_point in endpoints[left_index + 1 :]:
-                    if left_key[0] == right_key[0]:
-                        continue
+            if endpoint_points:
+                endpoint_tree = shapely.STRtree(endpoint_points)
+                for left_index, left_point in enumerate(endpoint_points):
+                    left_key = endpoint_keys[left_index]
+                    candidate_indices = sorted(
+                        int(index)
+                        for index in endpoint_tree.query(
+                            left_point.buffer(x02_MAXIMUM_DISPLACEMENT_METRE_LINE_TO_LINE)
+                        )
+                    )
+                    for right_index in candidate_indices:
+                        if right_index <= left_index:
+                            continue
 
-                    distance = left_point.EPSG_3857.distance(right_point.EPSG_3857)
-                    if distance <= x02_MAXIMUM_DISPLACEMENT_METRE_LINE_TO_LINE:
-                        endpoint_matches[left_key].append((right_key, distance))
-                        endpoint_matches[right_key].append((left_key, distance))
+                        right_key = endpoint_keys[right_index]
+                        if left_key[0] == right_key[0]:
+                            continue
+
+                        right_point = endpoint_points[right_index]
+                        distance = left_point.distance(right_point)
+                        if distance <= x02_MAXIMUM_DISPLACEMENT_METRE_LINE_TO_LINE:
+                            endpoint_matches[left_key].append((right_key, distance))
+                            endpoint_matches[right_key].append((left_key, distance))
 
             merged = False
             for left_key, candidates in endpoint_matches.items():
@@ -493,14 +510,14 @@ class MainRoutine(ApplicationModulePackage):
                     candidates.append((start.distance + end.distance, start, end))
 
                 _, best_start, best_end = min(candidates, key=lambda x: x[0])
-                if best_start.station.code != best_end.station.code:
+                if best_start.station.english_lower != best_end.station.english_lower:
                     geometry.start_station = best_start.station
                     geometry.end_station = best_end.station
                 elif best_start.distance < best_end.distance:
                     geometry.start_station = best_start.station
                 else:
                     geometry.end_station = best_end.station
-            else:
+            elif start_stations[0].station.english_lower != end_stations[0].station.english_lower:
                 geometry.start_station = start_stations[0].station
                 geometry.end_station = end_stations[0].station
 
