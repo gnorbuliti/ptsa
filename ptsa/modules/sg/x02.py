@@ -185,11 +185,12 @@ class MainRoutine(ApplicationModulePackage):
                 item.identifier = f"{item.tags['OBJECTID']}_{index}"
 
         self.train_line_geometries = self.split_train_line_geometry_intersection(self.train_line_geometries)
-
+        self.train_line_geometries = self.split_train_line_geometry_intersection_near_endpoints(self.train_line_geometries)
         self.train_line_geometries = [segment for line in self.train_line_geometries for segment in self.split_train_line_geometry_direction(line)]
-
+    
     @staticmethod
     def split_train_line_geometry_intersection(lines: list[TrainLineGeometry]) -> list[TrainLineGeometry]:
+        """Split lines at unique point intersections near another line's endpoint."""
         if len(lines) < 2:
             return lines
 
@@ -247,7 +248,79 @@ class MainRoutine(ApplicationModulePackage):
         return result
 
     @staticmethod
+    def split_train_line_geometry_intersection_near_endpoints(lines: list[TrainLineGeometry]) -> list[TrainLineGeometry]:
+        """Split line interiors near either endpoint of another line within the displacement threshold."""
+        if len(lines) < 2:
+            return lines
+
+        geometries_4326 = [line.EPSG_4326 for line in lines]
+        geometries_3857 = [line.EPSG_3857 for line in lines]
+        split_points: defaultdict[int, list[shapely.Point]] = defaultdict(list)
+        tree = shapely.STRtree(geometries_3857)
+
+        for line_a_index, line_a in enumerate(lines):
+            for endpoint in (line_a.start.vertex.EPSG_3857, line_a.end.vertex.EPSG_3857):
+                candidate_indices = sorted(
+                    int(index)
+                    for index in tree.query(endpoint.buffer(x02_MAXIMUM_DISPLACEMENT_METRE_LINE_TO_LINE))
+                )
+                for line_b_index in candidate_indices:
+                    if line_a_index == line_b_index:
+                        continue
+                    if geometries_4326[line_a_index].intersects(geometries_4326[line_b_index]):
+                        continue
+
+                    line_b_3857 = geometries_3857[line_b_index]
+                    nearest = shapely.ops.nearest_points(endpoint, line_b_3857)[1]
+                    if nearest.distance(endpoint) > x02_MAXIMUM_DISPLACEMENT_METRE_LINE_TO_LINE:
+                        continue
+
+                    line_b_coordinates = list(geometries_3857[line_b_index].coords)
+                    line_b_start = shapely.Point(line_b_coordinates[0])
+                    line_b_end = shapely.Point(line_b_coordinates[-1])
+                    if nearest.distance(line_b_start) <= x02_MAXIMUM_DISPLACEMENT_METRE_LINE_TO_LINE:
+                        continue
+                    if nearest.distance(line_b_end) <= x02_MAXIMUM_DISPLACEMENT_METRE_LINE_TO_LINE:
+                        continue
+
+                    nearest_4326 = GeometryPoint(
+                        EPSG_Type.EPSG_3857,
+                        nearest.y,
+                        nearest.x,
+                    ).EPSG_4326
+                    split_points[line_b_index].append(nearest_4326)
+
+        result: list[TrainLineGeometry] = []
+        for line_index, line in enumerate(lines):
+            points = split_points.get(line_index)
+            if not points:
+                result.append(line)
+                continue
+
+            geometry = geometries_4326[line_index]
+            length = geometry.length
+            split_distances = sorted({geometry.project(point) for point in points})
+            split_distances = [distance for distance in split_distances if 0 < distance < length]
+            if not split_distances:
+                result.append(line)
+                continue
+
+            boundaries = [0.0, *split_distances, length]
+            segments = [
+                shapely.ops.substring(geometry, start, end)
+                for start, end in zip(boundaries, boundaries[1:])
+            ]
+            for segment_index, segment in enumerate(segments):
+                split_line = TrainLineGeometry(EPSG_Type.EPSG_4326, list(segment.coords))
+                split_line.identifier = f"{line.identifier}_{segment_index}" if line.identifier else ""
+                split_line.tags.update(line.tags)
+                result.append(split_line)
+
+        return result
+
+    @staticmethod
     def split_train_line_geometry_direction(line: TrainLineGeometry) -> list[TrainLineGeometry]:
+        """Split a line at vertices where adjacent segments change direction abruptly."""
         coordinates = list(line.EPSG_4326.coords)
         if len(coordinates) < 3:
             return [line]
@@ -534,10 +607,25 @@ class MainRoutine(ApplicationModulePackage):
                 "merge": "",
                 "retain": True,
             }
-            for linestring in self.train_line_geometries
+            for linestring in sorted(
+                self.train_line_geometries,
+                key=lambda linestring: MainRoutine.train_line_identifier_sort_key(linestring.identifier),
+            )
         ]
         df = geopandas.GeoDataFrame(data, crs="EPSG:4326")
         df.to_file(output_path, driver="GeoJSON")
+
+    @staticmethod
+    def train_line_identifier_sort_key(identifier: str) -> tuple[int, int | str, int, int | str, str]:
+        main, separator, sub = str(identifier).rpartition("_")
+        if not separator:
+            return 1, str(identifier), 1, "", str(identifier)
+
+        main_key: int | str = int(main) if main.isdigit() else main
+        sub_key: int | str = int(sub) if sub.isdigit() else sub
+        main_category = 0 if isinstance(main_key, int) else 1
+        sub_category = 0 if isinstance(sub_key, int) else 1
+        return main_category, main_key, sub_category, sub_key, str(identifier)
 
 
 if __name__ == "__main__":

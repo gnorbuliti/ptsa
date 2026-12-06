@@ -7,6 +7,18 @@ from ptsa.modules.sg.containers.train_line import TrainLineGeometry
 from ptsa.modules.sg.x02 import MainRoutine
 
 
+def test_train_line_identifier_sort_groups_by_main_and_sorts_sub_numerically() -> None:
+    identifiers = ["main_10", "main_2", "2_2", "2_1", "10_1"]
+
+    assert sorted(identifiers, key=MainRoutine.train_line_identifier_sort_key) == [
+        "2_1",
+        "2_2",
+        "10_1",
+        "main_2",
+        "main_10",
+    ]
+
+
 def test_split_train_line_geometry_splits_at_each_abrupt_turn() -> None:
     line = TrainLineGeometry(
         EPSG_Type.EPSG_4326,
@@ -167,3 +179,36 @@ def test_split_train_line_geometry_intersection_handles_multiple_splits() -> Non
         [(0.0003, 0.0), (0.0007, 0.0)],
         [(0.0007, 0.0), (0.001, 0.0)],
     ]
+
+
+def test_split_train_line_geometry_intersection_near_endpoints_splits_interior() -> None:
+    offset = geographiclib.geodesic.Geodesic.WGS84.Direct(0.0, 0.0, 90.0, 2.0)
+    endpoint = (offset["lon2"], offset["lat2"])
+    line_a = TrainLineGeometry(EPSG_Type.EPSG_4326, [endpoint, (endpoint[0], 0.001)])
+    line_b = TrainLineGeometry(EPSG_Type.EPSG_4326, [(0.0, -0.001), (0.0, 0.001)])
+    line_a.identifier = "line-a"
+    line_b.identifier = "line-b"
+
+    segments = MainRoutine.split_train_line_geometry_intersection_near_endpoints([line_a, line_b])
+
+    assert segments[0].identifier == "line-a"
+    assert [segment.identifier for segment in segments[1:]] == ["line-b_0", "line-b_1"]
+    assert len(segments) == 3
+
+
+def test_split_train_line_geometry_intersection_near_endpoints_rejects_far_endpoint() -> None:
+    offset = geographiclib.geodesic.Geodesic.WGS84.Direct(0.0, 0.0, 90.0, 5.0)
+    endpoint = (offset["lon2"], offset["lat2"])
+    line_a = TrainLineGeometry(EPSG_Type.EPSG_4326, [endpoint, (endpoint[0], 0.001)])
+    line_b = TrainLineGeometry(EPSG_Type.EPSG_4326, [(0.0, -0.001), (0.0, 0.001)])
+
+    assert MainRoutine.split_train_line_geometry_intersection_near_endpoints([line_a, line_b]) == [line_a, line_b]
+
+
+def test_split_train_line_geometry_intersection_near_endpoints_rejects_line_b_endpoint() -> None:
+    offset = geographiclib.geodesic.Geodesic.WGS84.Direct(0.0, 0.0, 90.0, 2.0)
+    endpoint = (offset["lon2"], offset["lat2"])
+    line_a = TrainLineGeometry(EPSG_Type.EPSG_4326, [endpoint, (endpoint[0], 0.001)])
+    line_b = TrainLineGeometry(EPSG_Type.EPSG_4326, [(0.0, 0.0), (0.0, 0.001)])
+
+    assert MainRoutine.split_train_line_geometry_intersection_near_endpoints([line_a, line_b]) == [line_a, line_b]
