@@ -21,7 +21,7 @@ class GeometryPolygon(GeometryCore[list[list[Coordinate]], shapely.Polygon]):
         coordinates.extend([list(interior.coords) for interior in self.EPSG_4326.interiors])
         return coordinates
 
-    def __init__(self, EPSG: EPSG_Type, coordinates: list[list[Coordinate]], tags: dict[str, Any] | None = None):
+    def __init__(self, EPSG: EPSG_Type, coordinates: list[list[Coordinate]], tags: dict[str, Any] | None = None) -> None:
         super().__init__(EPSG, tags)
         self.item = shapely.Polygon(coordinates[0], *coordinates[1:])
         self.key: bytes = self.EPSG_4326.wkb

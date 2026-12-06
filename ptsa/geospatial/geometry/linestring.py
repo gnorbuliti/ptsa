@@ -12,16 +12,16 @@ from ptsa.geospatial.geometry.point import GeometryPoint, GeometryPointBearing
 
 
 class GeometryLineString(GeometryCore[list[Coordinate], shapely.LineString]):
-    def __init__(self, EPSG: EPSG_Type, coordinates: list[Coordinate], tags: dict[str, Any] | None = None):
+    def __init__(self, EPSG: EPSG_Type, coordinates: list[Coordinate], tags: dict[str, Any] | None = None) -> None:
         super().__init__(EPSG, tags)
         self.item = shapely.LineString(coordinates)
         self._update_geometry_cache()
 
-    def reset(self, EPSG: EPSG_Type, coordinates: list[Coordinate]):
+    def reset(self, EPSG: EPSG_Type, coordinates: list[Coordinate]) -> None:
         super().reset(EPSG, coordinates)
         self._update_geometry_cache()
 
-    def _update_geometry_cache(self):
+    def _update_geometry_cache(self) -> None:
         self.key: bytes = self.EPSG_4326.wkb
         self.start: GeometryPointBearing = GeometryPointBearing.from_coordinates(EPSG_Type.EPSG_4326, self.EPSG_4326.coords[1], self.EPSG_4326.coords[0])
         self.end: GeometryPointBearing = GeometryPointBearing.from_coordinates(EPSG_Type.EPSG_4326, self.EPSG_4326.coords[-2], self.EPSG_4326.coords[-1])

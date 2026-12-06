@@ -6,7 +6,7 @@ import shapely
 
 
 class LineEquation:
-    def __init__(self, gradient: float | None = None, y_intercept: float | None = None, x_intercept: float | None = None):
+    def __init__(self, gradient: float | None = None, y_intercept: float | None = None, x_intercept: float | None = None) -> None:
         self.gradient: float | None = None if gradient is None or math.isnan(gradient) else gradient
         self.y_intercept: float | None = None if y_intercept is None or math.isnan(y_intercept) else y_intercept
         self.x_intercept: float | None = None if x_intercept is None or math.isnan(x_intercept) else x_intercept

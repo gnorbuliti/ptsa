@@ -32,4 +32,4 @@ testpaths = ["tests"]
 line-length = 200
 
 [tool.ruff.lint]
-select = ["I"]
+select = ["I", "ANN"]

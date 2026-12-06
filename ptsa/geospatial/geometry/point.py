@@ -25,7 +25,7 @@ class GeometryPoint(GeometryCore[Coordinate, shapely.Point]):
         item = self.EPSG_3857
         return f"{item.y},{item.x}"
 
-    def __init__(self, EPSG: EPSG_Type, latitude: float, longitude: float, tags: dict[str, Any] | None = None):
+    def __init__(self, EPSG: EPSG_Type, latitude: float, longitude: float, tags: dict[str, Any] | None = None) -> None:
         super().__init__(EPSG, tags)
         self.item = shapely.Point(longitude, latitude)
         self.key: bytes = self.EPSG_4326.wkb
@@ -36,7 +36,7 @@ class GeometryPoint(GeometryCore[Coordinate, shapely.Point]):
 
 
 class GeometryPointBearing:
-    def __init__(self, EPSG: EPSG_Type, preceding: GeometryPoint, vertex: GeometryPoint):
+    def __init__(self, EPSG: EPSG_Type, preceding: GeometryPoint, vertex: GeometryPoint) -> None:
         self.category: EPSG_Type = EPSG
         self.preceding: GeometryPoint = preceding
         self.vertex: GeometryPoint = vertex
@@ -50,12 +50,12 @@ class GeometryPointBearing:
         # self.bearing_degree = 180.0   [Destination is SOUTH OF Origin] OR [Origin == Destination]
         # self.bearing_degree = -90.0   [Destination is WEST OF Origin]
 
-    def is_same_direction_degree(self, candidate_degree: float, threshold_degree: float):
+    def is_same_direction_degree(self, candidate_degree: float, threshold_degree: float) -> bool:
         diff = abs(self.bearing_degree - candidate_degree)
         diff = min(diff, 360.0 - diff)
         return diff <= threshold_degree
 
-    def is_opposite_direction_degree(self, candidate_degree: float, threshold_degree: float):
+    def is_opposite_direction_degree(self, candidate_degree: float, threshold_degree: float) -> bool:
         diff = abs(self.bearing_degree - candidate_degree)
         diff = min(diff, 360.0 - diff)
         return abs(diff - 180.0) <= threshold_degree

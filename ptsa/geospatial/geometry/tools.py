@@ -16,12 +16,12 @@ def project_point(reference_origin: GeometryPoint, reference_destination: Geomet
     distance_metre = distance_metre if distance_metre else result["s12"]
     candidate_origin: GeometryPoint = candidate_origin if candidate_origin else reference_destination
     result = geographiclib.geodesic.Geodesic.WGS84.Direct(lat1=candidate_origin.EPSG_4326.y, lon1=candidate_origin.EPSG_4326.x, azi1=bearing, s12=distance_metre)
-    return GeometryPoint(result["lat2"], result["lon2"])
+    return GeometryPoint(EPSG_Type.EPSG_4326, result["lat2"], result["lon2"])
 
 
 def project_point_along_bearing(candidate: GeometryPoint, distance_metre: float, bearing_degree: float) -> GeometryPoint:
     result = geographiclib.geodesic.Geodesic.WGS84.Direct(lat1=candidate.EPSG_4326.y, lon1=candidate.EPSG_4326.x, azi1=bearing_degree, s12=distance_metre)
-    return GeometryPoint(result["lat2"], result["lon2"])
+    return GeometryPoint(EPSG_Type.EPSG_4326, result["lat2"], result["lon2"])
 
 
 def compute_baseline_point(reference_origin: GeometryPoint, reference_destination: GeometryPoint, candidate: GeometryPoint) -> GeometryPoint:
@@ -34,11 +34,13 @@ def compute_baseline_point(reference_origin: GeometryPoint, reference_destinatio
 def compute_intersect_point(reference_origin: GeometryPoint, reference_destination: GeometryPoint, candidate_origin: GeometryPoint, candidate_baseline: GeometryPoint) -> GeometryPoint:
     reference = LineEquation.from_points(reference_origin.EPSG_3857.x, reference_origin.EPSG_3857.y, reference_destination.EPSG_3857.x, reference_destination.EPSG_3857.y)
     candidate = LineEquation.from_points(candidate_origin.EPSG_3857.x, candidate_origin.EPSG_3857.y, candidate_baseline.EPSG_3857.x, candidate_baseline.EPSG_3857.y)
-    intersection: shapely.Point = reference.intersection_point(candidate)
+    intersection: shapely.Point | None = reference.intersection_point(candidate)
+    if intersection is None:
+        raise ValueError("Reference and candidate lines do not intersect")
     return GeometryPoint(intersection.y, intersection.x, EPSG_Type.EPSG_3857)
 
 
-def bezier_connection(reference_origin: GeometryPoint, reference_destination: GeometryPoint, candidate_baseline: GeometryPoint, candidate_origin: GeometryPoint, handle_factor=0.35, n=50):
+def bezier_connection(reference_origin: GeometryPoint, reference_destination: GeometryPoint, candidate_baseline: GeometryPoint, candidate_origin: GeometryPoint, handle_factor: float = 0.35, n: int = 50) -> GeometryLineString:
     oa, ob = map(numpy.asarray, ((reference_origin.EPSG_4326.x, reference_origin.EPSG_4326.y), (reference_destination.EPSG_4326.x, reference_destination.EPSG_4326.y)))
     da, db = map(numpy.asarray, ((candidate_baseline.EPSG_4326.x, candidate_baseline.EPSG_4326.y), (candidate_origin.EPSG_4326.x, candidate_origin.EPSG_4326.y)))
 

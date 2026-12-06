@@ -8,32 +8,32 @@ from ptsa.workflow.time_tracker import TimeTracker
 
 
 class TrackedTask[T]:
-    def __init__(self, stageCAT: T):
+    def __init__(self, stageCAT: T) -> None:
         self.stage_cat: T = stageCAT
         self.is_finished: bool = False
         self.start_time: float = time.perf_counter()
         self.end_time: float = float("nan")
 
-    def finished(self):
+    def finished(self) -> None:
         self.is_finished = True
         self.end_time = time.perf_counter()
 
 
 class TaskAlreadyExistsError(Exception):
-    def __init__(self, stage_cat: str) -> None:
+    def __init__(self, stage_cat: object) -> None:
         self.stage_cat = stage_cat
         super().__init__(f"Task {stage_cat} already exists.")
 
 
 class ApplicationModulePackage[T]:
-    def __init__(self, task_flow: dict[T, list[T]], task_conditions: dict[T, list[T]]):
+    def __init__(self, task_flow: dict[T, list[T]], task_conditions: dict[T, list[T]]) -> None:
         self.task_flow: dict[T, list[T]] = task_flow
         self.task_conditions: dict[T, list[T]] = task_conditions
         self.task_tracker: dict[T, TrackedTask] = {}
         self.tasks: list[asyncio.Task[T]] = []
         self.tracker = TimeTracker(interval_second=5.0)
 
-    def task_add(self, stageCAT: T, task: Callable[..., Awaitable[Any]], *args: Any):
+    def task_add(self, stageCAT: T, task: Callable[..., Awaitable[Any]], *args: object) -> None:
         if stageCAT in self.task_tracker:
             raise TaskAlreadyExistsError(stageCAT)
 

@@ -4,7 +4,7 @@ import pathlib
 import geopandas
 
 
-def reset_file(file_path: pathlib.Path):
+def reset_file(file_path: pathlib.Path) -> None:
     try:
         gdf = geopandas.read_file(file_path)
         gdf = gdf[gdf.columns]

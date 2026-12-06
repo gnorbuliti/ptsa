@@ -6,7 +6,7 @@ from collections.abc import Callable
 
 
 class Job[T, U]:
-    def __init__(self, id: str, fn: Callable[[T], U], args: T, future: Future[U]):
+    def __init__(self, id: str, fn: Callable[[T], U], args: T, future: Future[U]) -> None:
         self.id: str = id
         self.fn: Callable[[T], U] = fn
         self.args: T = args
@@ -14,7 +14,7 @@ class Job[T, U]:
 
 
 class Future[U]:
-    def __init__(self):
+    def __init__(self) -> None:
         self._queue = multiprocessing.Queue(maxsize=1)
 
     def result(self, timeout: float | None = None) -> U | BaseException:
@@ -29,7 +29,7 @@ class Future[U]:
 
 
 class WorkerPool[T, U]:
-    def __init__(self, worker_count: int | None = None):
+    def __init__(self, worker_count: int | None = None) -> None:
         if worker_count is None:
             worker_count = max(1, (os.cpu_count() or 1) - 1)
         elif worker_count < 1:
@@ -61,6 +61,6 @@ class WorkerPool[T, U]:
     def process_chunk(fn: Callable[[T], U], args: list[T]) -> list[U]:
         return [fn(i) for i in args]
 
-    def shutdown(self):
+    def shutdown(self) -> None:
         self.workers.close()
         self.workers.join()

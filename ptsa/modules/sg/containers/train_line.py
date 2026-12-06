@@ -6,12 +6,12 @@ from ptsa.modules.sg.containers.train_station import TrainStation, TrainStationD
 
 
 class TrainLineGeometry(GeometryLineString):
-    def __init__(self, EPSG: EPSG_Type, coordinates: list[Coordinate]):
+    def __init__(self, EPSG: EPSG_Type, coordinates: list[Coordinate]) -> None:
         super().__init__(EPSG, coordinates)
-        self.start_station: TrainStation = None
+        self.start_station: TrainStation | None = None
         self.end_station: TrainStation | None = None
 
-    def simplify_geometry(self, tolerance_metre: float):
+    def simplify_geometry(self, tolerance_metre: float) -> None:
         item: GeometryLineString = self.simplify(tolerance_metre)
         super().__init__(EPSG_Type.EPSG_4326, list(item.EPSG_4326.coords))
 

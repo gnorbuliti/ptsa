@@ -34,7 +34,7 @@ class TrainLineGeometryx03(TrainLineGeometry):
     def is_merging(self) -> bool:
         return bool(self.start_code) != bool(self.end_code) and bool(self.merge_ids)
 
-    def __init__(self, EPSG: EPSG_Type, coordinates: list[Coordinate]):
+    def __init__(self, EPSG: EPSG_Type, coordinates: list[Coordinate]) -> None:
         super().__init__(EPSG, coordinates)
         self.start_code: str = ""
         self.end_code: str = ""
@@ -43,7 +43,7 @@ class TrainLineGeometryx03(TrainLineGeometry):
 
 
 class TrainLineMergedGeometry:
-    def __init__(self, CAT: TrainLineMergedType, reference: TrainLineGeometryx03, candidate: TrainLineGeometryx03, maximum_displacement_metre: float, maximum_angle_degree: float):
+    def __init__(self, CAT: TrainLineMergedType, reference: TrainLineGeometryx03, candidate: TrainLineGeometryx03, maximum_displacement_metre: float, maximum_angle_degree: float) -> None:
         self.CAT = CAT
         self.reference: TrainLineGeometryx03 = reference
         self.candidate: TrainLineGeometryx03 = candidate
@@ -151,7 +151,7 @@ class TaskType(enum.IntEnum):
 
 
 class MainRoutine(ApplicationModulePackage):
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__(
             {
                 TaskType.TrainLine_Load_GeoJSON: [TaskType.TrainLine_Merge],
@@ -168,7 +168,7 @@ class MainRoutine(ApplicationModulePackage):
         self.merged: list[TrainLineGeometryx03] = []
         self.unmerged: list[TrainLineGeometryx03] = []
 
-    async def run(self, train_line_input_path: pathlib.Path, train_line_output_path_merged: pathlib.Path, train_line_output_path_unmerged: pathlib.Path):
+    async def run(self, train_line_input_path: pathlib.Path, train_line_output_path_merged: pathlib.Path, train_line_output_path_unmerged: pathlib.Path) -> None:
         self.tracker.start("x03")
         self.task_add(TaskType.TrainLine_Load_GeoJSON, self.task_load_geojson_train_lines, train_line_input_path)
         while self.tasks:
@@ -183,7 +183,7 @@ class MainRoutine(ApplicationModulePackage):
                         self.task_add(i, self.task_export_train_lines_geojson, self.unmerged, train_line_output_path_unmerged)
         self.tracker.stop()
 
-    async def task_load_geojson_train_lines(self, input_path: pathlib.Path):
+    async def task_load_geojson_train_lines(self, input_path: pathlib.Path) -> None:
         df: geopandas.GeoDataFrame = geopandas.read_file(input_path, engine="pyogrio", on_invalid="ignore")
         df = df.to_crs(epsg=4326).explode(ignore_index=True)
         df = df[df.geometry.notnull() & ~df.geometry.is_empty & df.geometry.is_valid]
@@ -202,7 +202,7 @@ class MainRoutine(ApplicationModulePackage):
                 item.merged_with.add(item.identifier)
                 self.train_line_geometries.append(item)
 
-    async def task_train_lines_merge(self) -> str:
+    async def task_train_lines_merge(self) -> None:
         for i in self.train_line_geometries:
             if bool(i.start_code and i.end_code):
                 if i.start_code == i.end_code or i.merge_ids:
@@ -290,7 +290,7 @@ class MainRoutine(ApplicationModulePackage):
 
         return True
 
-    async def task_export_train_lines_geojson(self, items: list[TrainLineGeometryx03], output_path: pathlib.Path):
+    async def task_export_train_lines_geojson(self, items: list[TrainLineGeometryx03], output_path: pathlib.Path) -> None:
         output_path.parent.mkdir(parents=True, exist_ok=True)
         for i in items:
             i.simplify_geometry(SIMPLIFICATION_METRE)

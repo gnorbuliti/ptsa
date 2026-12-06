@@ -36,7 +36,7 @@ class TaskType(enum.IntEnum):
 
 
 class MainRoutine(ApplicationModulePackage):
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__(
             {
                 TaskType.TrainStation_Load_Database: [TaskType.TrainStation_AssignGeometry],
@@ -71,7 +71,7 @@ class MainRoutine(ApplicationModulePackage):
         train_line_input_path: pathlib.Path,
         train_line_output_path_original: pathlib.Path,
         train_line_output_path_processed: pathlib.Path,
-    ):
+    ) -> None:
         self.tracker.start("x02")
         self.task_add(TaskType.TrainStation_Load_Database, self.task_load_train_stations_database, database_path)
         self.task_add(TaskType.TrainStation_Load_GeoJSON, self.task_load_train_stations_geojson, train_station_input_path)
@@ -98,10 +98,10 @@ class MainRoutine(ApplicationModulePackage):
                         self.task_add(i, self.task_export_train_lines_geojson_processed, train_line_output_path_processed)
         self.tracker.stop()
 
-    async def task_load_train_stations_database(self, database_path: str):
+    async def task_load_train_stations_database(self, database_path: str) -> None:
         self.train_stations = [TrainStation(i) for i in MainRoutine.task_read_database_table(database_path, "TrainStation")]
 
-    async def task_load_train_stations_geojson(self, input_path: pathlib.Path):
+    async def task_load_train_stations_geojson(self, input_path: pathlib.Path) -> None:
         df: geopandas.GeoDataFrame = geopandas.read_file(input_path, engine="pyogrio", on_invalid="ignore")
         df: geopandas.GeoDataFrame = df.to_crs(epsg=4326)
         for i in df.itertuples(index=False):
@@ -112,7 +112,7 @@ class MainRoutine(ApplicationModulePackage):
                 item.codes = set(str(i.codes).split(","))
                 self.train_station_geometries.append(item)
 
-    async def task_train_stations_assign_geometry(self):
+    async def task_train_stations_assign_geometry(self) -> None:
         for i in self.train_stations:
             i.polygons.extend(j for j in self.train_station_geometries if i.code in j.codes)
         polygon_none: list[str] = []
@@ -130,13 +130,13 @@ class MainRoutine(ApplicationModulePackage):
         if polygon_many:
             print(f"Multiple polygons were assigned to [{(', '.join(polygon_many))}].")
 
-    async def task_export_train_station_geojson(self, output_path: pathlib.Path):
+    async def task_export_train_station_geojson(self, output_path: pathlib.Path) -> None:
         output_path.parent.mkdir(parents=True, exist_ok=True)
         data = [{"geometry": polygon.EPSG_4326, "id": polygon.identifier, "codes": ",".join(sorted(polygon.codes))} for polygon in self.train_station_geometries]
         df = geopandas.GeoDataFrame(data, crs="EPSG:4326")
         df.to_file(output_path, driver="GeoJSON")
 
-    async def task_export_train_station_database(self, database_path: str):
+    async def task_export_train_station_database(self, database_path: str) -> None:
         table_name = "TrainStation"
         column_name = "Geometry"
         column_type = "TEXT"
@@ -161,7 +161,7 @@ class MainRoutine(ApplicationModulePackage):
 
         connection.close()
 
-    async def task_load_geojson_train_lines(self, input_path: pathlib.Path):
+    async def task_load_geojson_train_lines(self, input_path: pathlib.Path) -> None:
         df: geopandas.GeoDataFrame = geopandas.read_file(input_path, engine="pyogrio", on_invalid="ignore")
         df = df.to_crs(epsg=4326).explode(ignore_index=True)
         df = df[df.geometry.notnull() & ~df.geometry.is_empty & df.geometry.is_valid]
@@ -286,13 +286,13 @@ class MainRoutine(ApplicationModulePackage):
             segment.identifier = f"{line.identifier}_{index}" if len(split_geometries) > 1 and line.identifier else line.identifier
         return split_geometries
 
-    async def task_export_train_lines_geojson_original(self, output_path):
+    async def task_export_train_lines_geojson_original(self, output_path: pathlib.Path) -> None:
         output_path.parent.mkdir(parents=True, exist_ok=True)
         data = [{"geometry": linestring.EPSG_4326, "id": linestring.identifier} for linestring in self.train_line_geometries]
         df = geopandas.GeoDataFrame(data, crs="EPSG:4326")
         df.to_file(output_path, driver="GeoJSON")
 
-    async def task_train_lines_merge_1(self):
+    async def task_train_lines_merge_1(self) -> None:
         active = list(self.train_line_geometries)
         merge_again = True
         while merge_again:
@@ -454,7 +454,7 @@ class MainRoutine(ApplicationModulePackage):
 
         self.train_line_geometries = active
 
-    async def task_train_lines_assign_train_stations(self):
+    async def task_train_lines_assign_train_stations(self) -> None:
         arguments = [(geometry, self.train_stations) for geometry in self.train_line_geometries]
         worker_pool = WorkerPool()
         try:
@@ -506,7 +506,7 @@ class MainRoutine(ApplicationModulePackage):
 
         return geometry
 
-    async def task_export_train_lines_geojson_processed(self, output_path: pathlib.Path):
+    async def task_export_train_lines_geojson_processed(self, output_path: pathlib.Path) -> None:
         output_path.parent.mkdir(parents=True, exist_ok=True)
         data = [
             {
