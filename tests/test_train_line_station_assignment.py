@@ -45,6 +45,21 @@ def test_equal_distance_station_lines_use_stable_start_candidate_order() -> None
     assert assigned.end_station is stations[3]
 
 
+def test_assigns_both_endpoints_for_different_station_codes_on_same_line() -> None:
+    start_polygon = [(-0.00001, -0.00001), (0.00001, -0.00001), (0.00001, 0.00001), (-0.00001, 0.00001), (-0.00001, -0.00001)]
+    end_polygon = [(0.00099, -0.00001), (0.00101, -0.00001), (0.00101, 0.00001), (0.00099, 0.00001), (0.00099, -0.00001)]
+    stations = [
+        _station("CODE-1", "LINE", "Same Station Name", start_polygon),
+        _station("CODE-2", "LINE", "Same Station Name", end_polygon),
+    ]
+    line = TrainLineGeometry(EPSG_Type.EPSG_4326, [(0.0, 0.0), (0.001, 0.0)])
+
+    assigned = MainRoutine.task_train_line_assign_train_stations((line, stations))
+
+    assert assigned.start_station is stations[0]
+    assert assigned.end_station is stations[1]
+
+
 def test_nearest_station_index_preserves_containment_first_and_station_multiplicity() -> None:
     containing_polygon = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0), (0.0, 0.0)]
     nearby_polygon = [(2.0, 0.0), (3.0, 0.0), (3.0, 1.0), (2.0, 1.0), (2.0, 0.0)]
@@ -90,8 +105,11 @@ def test_nearest_station_index_keeps_polygon_multiplicity_and_includes_radius_bo
     assert [match.station.code for match in matches] == ["A", "A", "B"]
     assert [match.distance for match in matches] == [10.0, 10.0, 10.0]
     assert outside == []
-    assert TrainLineGeometry.nearest_train_stations(
-        [TrainStation(("EMPTY", "L0", "", "Empty", "", "", "", "", "", 0.0, 0.0, 0))],
-        endpoint,
-        10.0,
-    ) == []
+    assert (
+        TrainLineGeometry.nearest_train_stations(
+            [TrainStation(("EMPTY", "L0", "", "Empty", "", "", "", "", "", 0.0, 0.0, 0))],
+            endpoint,
+            10.0,
+        )
+        == []
+    )

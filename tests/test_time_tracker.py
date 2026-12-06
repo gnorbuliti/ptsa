@@ -45,7 +45,7 @@ def test_duration_uses_days_from_one_day() -> None:
     assert tracker._format_duration(172800) == "2.00 days"
 
 
-def test_print_message_while_running(capsys) -> None:
+def test_print_message_while_running(capsys: pytest.CaptureFixture[str]) -> None:
     tracker = TimeTracker(interval_second=60)
     tracker.start("test")
     try:

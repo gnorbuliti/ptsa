@@ -73,6 +73,42 @@ def test_merge_2_includes_distance_boundary_but_rejects_points_outside_it() -> N
         assert len(routine.train_line_geometries) == expected_count
 
 
+def test_merge_2_treats_endpoints_within_simplification_tolerance_as_shared() -> None:
+    routine = MainRoutine()
+    routine.train_line_geometries = [
+        TrainLineGeometry(
+            EPSG_Type.EPSG_4326,
+            [(103.93967517, 1.37183702), (103.93973533, 1.37192675)],
+        ),
+        TrainLineGeometry(
+            EPSG_Type.EPSG_4326,
+            [(103.93959101, 1.37170659), (103.93967515, 1.37183703)],
+        ),
+    ]
+
+    asyncio.run(routine.task_train_lines_merge_2())
+
+    assert len(routine.train_line_geometries) == 1
+    assert len(routine.train_line_geometries[0].EPSG_4326.coords) == 4
+
+
+def test_merge_2_duplicates_a_shared_line_for_multiple_aligned_endpoints() -> None:
+    routine = MainRoutine()
+    routine.train_line_geometries = [
+        TrainLineGeometry(EPSG_Type.EPSG_3857, [(-100.0, 0.0), (-2.0, 0.0)]),
+        TrainLineGeometry(EPSG_Type.EPSG_3857, [(-100.0, 0.4), (-2.0, 0.4)]),
+        TrainLineGeometry(EPSG_Type.EPSG_3857, [(0.0, 0.0), (100.0, 0.0)]),
+    ]
+
+    asyncio.run(routine.task_train_lines_merge_2())
+
+    assert len(routine.train_line_geometries) == 2
+    result_coordinates = [list(line.EPSG_3857.coords) for line in routine.train_line_geometries]
+    assert all(len(coordinates) == 4 for coordinates in result_coordinates)
+    assert sorted(round(coordinates[0][1], 1) for coordinates in result_coordinates) == [0.0, 0.4]
+    assert all(abs(coordinates[-1][0] - 100.0) < 0.01 for coordinates in result_coordinates)
+
+
 def test_merge_1_reverses_candidate_and_preserves_tag_precedence() -> None:
     reference = TrainLineGeometry(EPSG_Type.EPSG_4326, [(0.0, 0.0), (0.001, 0.0)])
     reference.identifier = "reference"
@@ -172,10 +208,7 @@ def test_station_database_export_rolls_back_schema_and_updates_on_failure(tmp_pa
     with sqlite3.connect(database_path) as connection:
         connection.execute("CREATE TABLE TrainStation (Code TEXT PRIMARY KEY)")
         connection.executemany("INSERT INTO TrainStation (Code) VALUES (?)", [("A",), ("B",)])
-        connection.execute(
-            "CREATE TRIGGER reject_station_b BEFORE UPDATE ON TrainStation "
-            "WHEN OLD.Code = 'B' BEGIN SELECT RAISE(ABORT, 'rejected'); END"
-        )
+        connection.execute("CREATE TRIGGER reject_station_b BEFORE UPDATE ON TrainStation WHEN OLD.Code = 'B' BEGIN SELECT RAISE(ABORT, 'rejected'); END")
 
     routine = MainRoutine()
     routine.train_stations = [

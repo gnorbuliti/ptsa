@@ -40,7 +40,9 @@ def compute_intersect_point(reference_origin: GeometryPoint, reference_destinati
     return GeometryPoint(intersection.y, intersection.x, EPSG_Type.EPSG_3857)
 
 
-def bezier_connection(reference_origin: GeometryPoint, reference_destination: GeometryPoint, candidate_baseline: GeometryPoint, candidate_origin: GeometryPoint, handle_factor: float = 0.35, n: int = 50) -> GeometryLineString:
+def bezier_connection(
+    reference_origin: GeometryPoint, reference_destination: GeometryPoint, candidate_baseline: GeometryPoint, candidate_origin: GeometryPoint, handle_factor: float = 0.35, n: int = 50
+) -> GeometryLineString:
     oa, ob = map(numpy.asarray, ((reference_origin.EPSG_4326.x, reference_origin.EPSG_4326.y), (reference_destination.EPSG_4326.x, reference_destination.EPSG_4326.y)))
     da, db = map(numpy.asarray, ((candidate_baseline.EPSG_4326.x, candidate_baseline.EPSG_4326.y), (candidate_origin.EPSG_4326.x, candidate_origin.EPSG_4326.y)))
 

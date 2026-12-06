@@ -30,17 +30,9 @@ class TrainStationSpatialIndex:
 
         endpoint_4326 = endpoint.EPSG_4326
         endpoint_3857 = endpoint.EPSG_3857
-        containing_station_indices = {
-            self.station_index_by_polygon[int(index)]
-            for index in self.tree.query(endpoint_3857)
-            if self.polygons[int(index)].EPSG_4326.covers(endpoint_4326)
-        }
+        containing_station_indices = {self.station_index_by_polygon[int(index)] for index in self.tree.query(endpoint_3857) if self.polygons[int(index)].EPSG_4326.covers(endpoint_4326)}
         if containing_station_indices:
-            return [
-                TrainStationDistance(station, 0.0)
-                for station_index, station in enumerate(self.train_stations)
-                if station_index in containing_station_indices
-            ]
+            return [TrainStationDistance(station, 0.0) for station_index, station in enumerate(self.train_stations) if station_index in containing_station_indices]
 
         if threshold_distance < 0:
             return []

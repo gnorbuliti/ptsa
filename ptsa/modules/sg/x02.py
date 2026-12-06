@@ -183,7 +183,8 @@ class MainRoutine(ApplicationModulePackage):
         self.train_line_geometries = self.split_train_line_geometry_intersection(self.train_line_geometries)
         self.train_line_geometries = self.split_train_line_geometry_intersection_near_endpoints(self.train_line_geometries)
         self.train_line_geometries = [segment for line in self.train_line_geometries for segment in self.split_train_line_geometry_direction(line)]
-    
+        self.train_line_geometries = [segment for line in self.train_line_geometries for segment in self.split_train_line_geometry_passing_through_train_station(line)]
+
         grouped = defaultdict(list)
         for item in self.train_line_geometries:
             grouped[item.tags["OBJECTID"]].append(item)
@@ -205,11 +206,7 @@ class MainRoutine(ApplicationModulePackage):
         split_points: defaultdict[int, list[shapely.Point]] = defaultdict(list)
 
         for line_a_index, line_a in enumerate(lines):
-            intersecting_line_indices = [
-                int(line_b_index)
-                for line_b_index in tree.query(geometries[line_a_index], predicate="intersects")
-                if line_a_index != line_b_index
-            ]
+            intersecting_line_indices = [int(line_b_index) for line_b_index in tree.query(geometries[line_a_index], predicate="intersects") if line_a_index != line_b_index]
             if len(intersecting_line_indices) != 1:
                 continue
 
@@ -219,10 +216,13 @@ class MainRoutine(ApplicationModulePackage):
                 continue
 
             intersection_point = GeometryPoint.from_coordinate(EPSG_Type.EPSG_4326, intersection.coords[0]).EPSG_3857
-            if min(
-                intersection_point.distance(endpoints_3857[line_a_index][0]),
-                intersection_point.distance(endpoints_3857[line_a_index][1]),
-            ) <= x02_MAXIMUM_DISPLACEMENT_METRE_LINE_TO_LINE:
+            if (
+                min(
+                    intersection_point.distance(endpoints_3857[line_a_index][0]),
+                    intersection_point.distance(endpoints_3857[line_a_index][1]),
+                )
+                <= x02_MAXIMUM_DISPLACEMENT_METRE_LINE_TO_LINE
+            ):
                 split_points[line_b_index].append(intersection)
 
         result: list[TrainLineGeometry] = []
@@ -241,10 +241,7 @@ class MainRoutine(ApplicationModulePackage):
                 continue
 
             boundaries = [0.0, *split_distances, length]
-            segments = [
-                shapely.ops.substring(geometry, start, end)
-                for start, end in zip(boundaries, boundaries[1:])
-            ]
+            segments = [shapely.ops.substring(geometry, start, end) for start, end in zip(boundaries, boundaries[1:])]
             for segment in segments:
                 split_line = TrainLineGeometry(EPSG_Type.EPSG_4326, list(segment.coords))
                 split_line.tags.update(line.tags)
@@ -260,19 +257,13 @@ class MainRoutine(ApplicationModulePackage):
 
         geometries_4326 = [line.EPSG_4326 for line in lines]
         geometries_3857 = [line.EPSG_3857 for line in lines]
-        endpoints_3857 = [
-            (shapely.Point(geometry.coords[0]), shapely.Point(geometry.coords[-1]))
-            for geometry in geometries_3857
-        ]
+        endpoints_3857 = [(shapely.Point(geometry.coords[0]), shapely.Point(geometry.coords[-1])) for geometry in geometries_3857]
         split_points: defaultdict[int, list[shapely.Point]] = defaultdict(list)
         tree = shapely.STRtree(geometries_3857)
 
         for line_a_index, line_a in enumerate(lines):
             for endpoint in (line_a.start.vertex.EPSG_3857, line_a.end.vertex.EPSG_3857):
-                candidate_indices = sorted(
-                    int(index)
-                    for index in tree.query(endpoint.buffer(x02_MAXIMUM_DISPLACEMENT_METRE_LINE_TO_LINE))
-                )
+                candidate_indices = sorted(int(index) for index in tree.query(endpoint.buffer(x02_MAXIMUM_DISPLACEMENT_METRE_LINE_TO_LINE)))
                 for line_b_index in candidate_indices:
                     if line_a_index == line_b_index:
                         continue
@@ -313,10 +304,7 @@ class MainRoutine(ApplicationModulePackage):
                 continue
 
             boundaries = [0.0, *split_distances, length]
-            segments = [
-                shapely.ops.substring(geometry, start, end)
-                for start, end in zip(boundaries, boundaries[1:])
-            ]
+            segments = [shapely.ops.substring(geometry, start, end) for start, end in zip(boundaries, boundaries[1:])]
             for segment in segments:
                 split_line = TrainLineGeometry(EPSG_Type.EPSG_4326, list(segment.coords))
                 split_line.tags.update(line.tags)
@@ -362,6 +350,10 @@ class MainRoutine(ApplicationModulePackage):
         split_geometries.append(segment)
 
         return split_geometries
+
+    @staticmethod
+    def split_train_line_geometry_passing_through_train_station(line: TrainLineGeometry) -> list[TrainLineGeometry]:
+        pass
 
     async def task_export_train_lines_geojson_original(self, output_path: pathlib.Path) -> None:
         output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -495,7 +487,7 @@ class MainRoutine(ApplicationModulePackage):
         self.train_line_geometries = [lines_by_index[index] for index in order]
 
     async def task_train_lines_merge_2(self) -> None:
-        """Merge uniquely matched train-line endpoints within displacement and angle tolerances."""
+        """Merge direction-aligned nearby endpoints, duplicating a shared line for branches."""
         lines_by_index = dict(enumerate(self.train_line_geometries))
         order = list(lines_by_index)
         coordinates_by_index: dict[int, list[tuple[float, ...]]] = {}
@@ -533,6 +525,60 @@ class MainRoutine(ApplicationModulePackage):
         for line_index, line in lines_by_index.items():
             update_line(line_index, line, True)
 
+        def combine_lines(left_key: tuple[int, int], right_key: tuple[int, int]) -> TrainLineGeometry | None:
+            left_index, left_endpoint = left_key
+            right_index, right_endpoint = right_key
+            left_coordinates = list(coordinates_by_index[left_index])
+            right_coordinates = list(coordinates_by_index[right_index])
+            if left_endpoint == 0:
+                left_coordinates.reverse()
+            if right_endpoint == -1:
+                right_coordinates.reverse()
+
+            incoming = GeometryPointBearing.from_coordinates(
+                EPSG_Type.EPSG_4326,
+                left_coordinates[-2],
+                left_coordinates[-1],
+            )
+            outgoing = GeometryPointBearing.from_coordinates(
+                EPSG_Type.EPSG_4326,
+                right_coordinates[0],
+                right_coordinates[1],
+            )
+            endpoints_coincide = left_coordinates[-1][:2] == right_coordinates[0][:2]
+            endpoints_are_near = endpoint_points[left_key].distance(endpoint_points[right_key]) <= SIMPLIFICATION_METRE
+            if endpoints_coincide or endpoints_are_near:
+                aligned = GeometryCore.are_same_direction_degree(
+                    incoming.bearing_degree,
+                    outgoing.bearing_degree,
+                    x03_MAXIMUM_ANGLE_DEGREE,
+                )
+                coordinates = left_coordinates + (right_coordinates[1:] if endpoints_coincide else right_coordinates)
+            else:
+                connector = GeometryPointBearing.from_coordinates(
+                    EPSG_Type.EPSG_4326,
+                    left_coordinates[-1],
+                    right_coordinates[0],
+                )
+                aligned = GeometryCore.are_same_direction_degree(
+                    incoming.bearing_degree,
+                    connector.bearing_degree,
+                    x03_MAXIMUM_ANGLE_DEGREE,
+                ) and GeometryCore.are_same_direction_degree(
+                    connector.bearing_degree,
+                    outgoing.bearing_degree,
+                    x03_MAXIMUM_ANGLE_DEGREE,
+                )
+                coordinates = left_coordinates + right_coordinates
+            if not aligned:
+                return None
+
+            combined = TrainLineGeometry(EPSG_Type.EPSG_4326, coordinates)
+            combined.identifier = lines_by_index[left_index].identifier or lines_by_index[right_index].identifier
+            combined.tags.update(lines_by_index[left_index].tags)
+            combined.tags.update(lines_by_index[right_index].tags)
+            return combined
+
         while True:
             endpoint_keys = [(line_index, endpoint_index) for line_index in order for endpoint_index in (0, -1)]
             key_order = {key: index for index, key in enumerate(endpoint_keys)}
@@ -553,85 +599,89 @@ class MainRoutine(ApplicationModulePackage):
                         endpoint_matches[left_key].append((right_key, distance))
                         endpoint_matches[right_key].append((left_key, distance))
 
-            merged = False
+            aligned_matches: defaultdict[tuple[int, int], list[tuple[int, int]]] = defaultdict(list)
+            combined_by_pair: dict[tuple[tuple[int, int], tuple[int, int]], TrainLineGeometry] = {}
             for left_key, candidates in endpoint_matches.items():
-                if len(candidates) != 1:
-                    continue
-                right_key, distance = candidates[0]
-                if key_order[left_key] >= key_order[right_key]:
-                    continue
-                reverse_candidates = endpoint_matches[right_key]
-                if len(reverse_candidates) != 1 or reverse_candidates[0][0] != left_key:
-                    continue
+                for right_key, _ in candidates:
+                    if key_order[left_key] >= key_order[right_key]:
+                        continue
+                    combined = combine_lines(left_key, right_key)
+                    if combined is None:
+                        continue
+                    aligned_matches[left_key].append(right_key)
+                    aligned_matches[right_key].append(left_key)
+                    combined_by_pair[(left_key, right_key)] = combined
 
-                left_index, left_endpoint = left_key
-                right_index, right_endpoint = right_key
-                left_coordinates = list(coordinates_by_index[left_index])
-                right_coordinates = list(coordinates_by_index[right_index])
-                if left_endpoint == 0:
-                    left_coordinates.reverse()
-                if right_endpoint == -1:
-                    right_coordinates.reverse()
-
-                incoming = GeometryPointBearing.from_coordinates(
-                    EPSG_Type.EPSG_4326,
-                    left_coordinates[-2],
-                    left_coordinates[-1],
-                )
-                outgoing = GeometryPointBearing.from_coordinates(
-                    EPSG_Type.EPSG_4326,
-                    right_coordinates[0],
-                    right_coordinates[1],
-                )
-                if left_coordinates[-1][:2] == right_coordinates[0][:2]:
-                    aligned = GeometryCore.are_same_direction_degree(
-                        incoming.bearing_degree,
-                        outgoing.bearing_degree,
-                        x03_MAXIMUM_ANGLE_DEGREE,
-                    )
-                    coordinates = left_coordinates + right_coordinates[1:]
-                else:
-                    connector = GeometryPointBearing.from_coordinates(
-                        EPSG_Type.EPSG_4326,
-                        left_coordinates[-1],
-                        right_coordinates[0],
-                    )
-                    aligned = GeometryCore.are_same_direction_degree(
-                        incoming.bearing_degree,
-                        connector.bearing_degree,
-                        x03_MAXIMUM_ANGLE_DEGREE,
-                    ) and GeometryCore.are_same_direction_degree(
-                        connector.bearing_degree,
-                        outgoing.bearing_degree,
-                        x03_MAXIMUM_ANGLE_DEGREE,
-                    )
-                    coordinates = left_coordinates + right_coordinates
-                if not aligned:
+            branch_merges: list[tuple[tuple[int, int], list[tuple[int, int]]]] = []
+            claimed_line_indices: set[int] = set()
+            for center_key in endpoint_keys:
+                leaves_by_line = {key[0]: key for key in aligned_matches.get(center_key, ()) if len(aligned_matches[key]) == 1 and aligned_matches[key][0] == center_key}
+                leaves = list(leaves_by_line.values())
+                if len(leaves) < 2:
                     continue
 
-                combined = TrainLineGeometry(EPSG_Type.EPSG_4326, coordinates)
-                combined.identifier = lines_by_index[left_index].identifier or lines_by_index[right_index].identifier
-                combined.tags.update(lines_by_index[left_index].tags)
-                combined.tags.update(lines_by_index[right_index].tags)
-                update_line(left_index, lines_by_index[left_index], False)
-                update_line(right_index, lines_by_index[right_index], False)
-                order.remove(right_index)
-                lines_by_index[left_index] = combined
-                update_line(left_index, combined, True)
-                merged = True
-                break
+                line_indices = {center_key[0], *(key[0] for key in leaves)}
+                if line_indices & claimed_line_indices:
+                    continue
+                claimed_line_indices.update(line_indices)
+                branch_merges.append((center_key, leaves))
 
-            if not merged:
+            if branch_merges:
+                removed_indices = {center_key[0] for center_key, _ in branch_merges}
+                for center_key, leaves in branch_merges:
+                    for line_index in {center_key[0], *(key[0] for key in leaves)}:
+                        update_line(line_index, lines_by_index[line_index], False)
+
+                for center_key, leaves in branch_merges:
+                    for leaf_key in leaves:
+                        leaf_index = leaf_key[0]
+                        pair = (center_key, leaf_key) if key_order[center_key] < key_order[leaf_key] else (leaf_key, center_key)
+                        combined = combined_by_pair[pair]
+                        lines_by_index[leaf_index] = combined
+                        update_line(leaf_index, combined, True)
+                order = [line_index for line_index in order if line_index not in removed_indices]
+            else:
+                pair_merges: list[tuple[tuple[int, int], tuple[int, int], TrainLineGeometry]] = []
+                claimed_line_indices = set()
+                for left_key in endpoint_keys:
+                    candidates = endpoint_matches.get(left_key, ())
+                    if len(candidates) != 1:
+                        continue
+                    right_key, _ = candidates[0]
+                    if key_order[left_key] >= key_order[right_key]:
+                        continue
+                    reverse_candidates = endpoint_matches[right_key]
+                    if len(reverse_candidates) != 1 or reverse_candidates[0][0] != left_key:
+                        continue
+
+                    line_indices = {left_key[0], right_key[0]}
+                    if line_indices & claimed_line_indices:
+                        continue
+                    combined = combined_by_pair.get((left_key, right_key))
+                    if combined is None:
+                        continue
+                    claimed_line_indices.update(line_indices)
+                    pair_merges.append((left_key, right_key, combined))
+
+                removed_indices = set()
+                for left_key, right_key, combined in pair_merges:
+                    left_index, _ = left_key
+                    right_index, _ = right_key
+                    update_line(left_index, lines_by_index[left_index], False)
+                    update_line(right_index, lines_by_index[right_index], False)
+                    lines_by_index[left_index] = combined
+                    update_line(left_index, combined, True)
+                    removed_indices.add(right_index)
+                order = [line_index for line_index in order if line_index not in removed_indices]
+
+            if not branch_merges and not pair_merges:
                 break
 
         self.train_line_geometries = [lines_by_index[index] for index in order]
 
     async def task_train_lines_assign_train_stations(self) -> None:
         station_index = TrainStationSpatialIndex(self.train_stations)
-        self.train_line_geometries = [
-            self.task_train_line_assign_train_stations((geometry, self.train_stations), station_index)
-            for geometry in self.train_line_geometries
-        ]
+        self.train_line_geometries = [self.task_train_line_assign_train_stations((geometry, self.train_stations), station_index) for geometry in self.train_line_geometries]
 
     @staticmethod
     def task_train_line_assign_train_stations(
@@ -640,12 +690,8 @@ class MainRoutine(ApplicationModulePackage):
     ) -> TrainLineGeometry:
         geometry, train_stations = args
         station_index = station_index or TrainStationSpatialIndex(train_stations)
-        start_stations: list[TrainStationDistance] = TrainLineGeometry.nearest_train_stations(
-            train_stations, geometry.start.vertex, x02_MAXIMUM_DISPLACEMENT_METRE_LINE_TO_STATION, station_index
-        )
-        end_stations: list[TrainStationDistance] = TrainLineGeometry.nearest_train_stations(
-            train_stations, geometry.end.vertex, x02_MAXIMUM_DISPLACEMENT_METRE_LINE_TO_STATION, station_index
-        )
+        start_stations: list[TrainStationDistance] = TrainLineGeometry.nearest_train_stations(train_stations, geometry.start.vertex, x02_MAXIMUM_DISPLACEMENT_METRE_LINE_TO_STATION, station_index)
+        end_stations: list[TrainStationDistance] = TrainLineGeometry.nearest_train_stations(train_stations, geometry.end.vertex, x02_MAXIMUM_DISPLACEMENT_METRE_LINE_TO_STATION, station_index)
         if not start_stations and not end_stations:
             return geometry
         elif not start_stations:
@@ -666,16 +712,19 @@ class MainRoutine(ApplicationModulePackage):
                     candidates.append((start.distance + end.distance, start, end))
 
                 _, best_start, best_end = min(candidates, key=lambda x: x[0])
-                if best_start.station.english_lower != best_end.station.english_lower:
+                if best_start.station.english_lower != best_end.station.english_lower and best_start.station.code != best_end.station.code and best_start.station.line == best_end.station.line:
                     geometry.start_station = best_start.station
                     geometry.end_station = best_end.station
                 elif best_start.distance < best_end.distance:
                     geometry.start_station = best_start.station
                 else:
                     geometry.end_station = best_end.station
-            elif start_stations[0].station.english_lower != end_stations[0].station.english_lower:
-                geometry.start_station = start_stations[0].station
-                geometry.end_station = end_stations[0].station
+            else:
+                best_start = start_stations[0]
+                best_end = end_stations[0]
+                if best_start.station.english_lower != best_end.station.english_lower and best_start.station.code != best_end.station.code and best_start.station.line == best_end.station.line:
+                    geometry.start_station = best_start.station
+                    geometry.end_station = best_end.station
 
         return geometry
 
