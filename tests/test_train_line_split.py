@@ -74,7 +74,7 @@ def test_train_line_merge_preserves_sharp_turn_segments() -> None:
     routine = MainRoutine()
     routine.train_line_geometries = [line_1, line_2]
 
-    asyncio.run(routine.task_train_lines_merge())
+    asyncio.run(routine.task_train_lines_merge_1())
 
     assert [list(line.EPSG_4326.coords) for line in routine.train_line_geometries] == [
         [(0.0, 0.0), (0.001, 0.0)],
@@ -97,7 +97,7 @@ def test_train_line_merge_requires_aligned_endpoint_directions() -> None:
         routine = MainRoutine()
         routine.train_line_geometries = [first, second]
 
-        asyncio.run(routine.task_train_lines_merge())
+        asyncio.run(routine.task_train_lines_merge_1())
 
         assert len(routine.train_line_geometries) == expected_count
 
@@ -118,7 +118,7 @@ def test_train_line_merge_stage_2_connects_nearby_aligned_endpoints() -> None:
         routine = MainRoutine()
         routine.train_line_geometries = [first, second]
 
-        asyncio.run(routine.task_train_lines_merge())
+        asyncio.run(routine.task_train_lines_merge_2())
 
         assert len(routine.train_line_geometries) == expected_count
         if expected_count == 1:

@@ -21,7 +21,8 @@ class GeometryCore[T, U: shapely.geometry.base.BaseGeometry]:
             case EPSG_Type.EPSG_3857:
                 return self.item
             case EPSG_Type.EPSG_4326:
-                self._EPSG_3857 = shapely.ops.transform(transform_4326_to_3857, self.item)
+                if self._EPSG_3857 is None:
+                    self._EPSG_3857 = shapely.ops.transform(transform_4326_to_3857, self.item)
                 return self._EPSG_3857
             case _:
                 return self.item
@@ -30,7 +31,8 @@ class GeometryCore[T, U: shapely.geometry.base.BaseGeometry]:
     def EPSG_4326(self) -> U:
         match self.category:
             case EPSG_Type.EPSG_3857:
-                self._EPSG_4326 = shapely.ops.transform(transform_3857_to_4326, self.item)
+                if self._EPSG_4326 is None:
+                    self._EPSG_4326 = shapely.ops.transform(transform_3857_to_4326, self.item)
                 return self._EPSG_4326
             case EPSG_Type.EPSG_4326:
                 return self.item

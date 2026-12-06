@@ -13,10 +13,9 @@ from ptsa.geospatial.geometry.core import GeometryCore
 from ptsa.geospatial.geometry.enumeration import EPSG_Type
 from ptsa.geospatial.geometry.point import GeometryPoint, GeometryPointBearing
 from ptsa.modules.sg.constants import PRECISION, SIMPLIFICATION_METRE, x02_MAXIMUM_DISPLACEMENT_METRE_LINE_TO_LINE, x02_MAXIMUM_DISPLACEMENT_METRE_LINE_TO_STATION, x03_MAXIMUM_ANGLE_DEGREE
-from ptsa.modules.sg.containers.train_line import TrainLineGeometry
+from ptsa.modules.sg.containers.train_line import TrainLineGeometry, TrainStationSpatialIndex
 from ptsa.modules.sg.containers.train_station import TrainStation, TrainStationDistance, TrainStationGeometry
 from ptsa.workflow.task_manager import ApplicationModulePackage
-from ptsa.workflow.task_queue import WorkerPool
 
 
 class TaskType(enum.IntEnum):
@@ -113,8 +112,12 @@ class MainRoutine(ApplicationModulePackage):
                 self.train_station_geometries.append(item)
 
     async def task_train_stations_assign_geometry(self) -> None:
-        for i in self.train_stations:
-            i.polygons.extend(j for j in self.train_station_geometries if i.code in j.codes)
+        polygons_by_code: defaultdict[str, list[TrainStationGeometry]] = defaultdict(list)
+        for polygon in self.train_station_geometries:
+            for code in polygon.codes:
+                polygons_by_code[code].append(polygon)
+        for station in self.train_stations:
+            station.polygons.extend(polygons_by_code.get(station.code, ()))
         polygon_none: list[str] = []
         polygon_many: list[str] = []
         for i in self.train_stations:
@@ -142,24 +145,26 @@ class MainRoutine(ApplicationModulePackage):
         column_type = "TEXT"
 
         connection = sqlite3.connect(database_path)
-        cursor = connection.cursor()
-        cursor.execute(f"PRAGMA table_info({table_name})")
-        columns = [row[1] for row in cursor.fetchall()]
+        try:
+            with connection:
+                connection.execute("BEGIN")
+                cursor = connection.cursor()
+                cursor.execute(f"PRAGMA table_info({table_name})")
+                columns = [row[1] for row in cursor.fetchall()]
 
-        if column_name not in columns:
-            cursor.execute(f"ALTER TABLE {table_name} ADD COLUMN {column_name} {column_type}")
-            connection.commit()
+                if column_name not in columns:
+                    cursor.execute(f"ALTER TABLE {table_name} ADD COLUMN {column_name} {column_type}")
 
-        for train_station in self.train_stations:
-            if train_station.polygons:
-                polygon: str = ",".join([f"{i[1]},{i[0]}" for i in train_station.polygons[0].EPSG_4326.exterior.coords])
-                cursor.execute(f"UPDATE {table_name} SET Geometry=? WHERE Code=?", (polygon, train_station.code))
-                connection.commit()
-            else:
-                cursor.execute(f"UPDATE {table_name} SET Geometry=? WHERE Code=?", ("", train_station.code))
-            connection.commit()
-
-        connection.close()
+                updates = []
+                for train_station in self.train_stations:
+                    if train_station.polygons:
+                        polygon = ",".join(f"{coordinate[1]},{coordinate[0]}" for coordinate in train_station.polygons[0].EPSG_4326.exterior.coords)
+                    else:
+                        polygon = ""
+                    updates.append((polygon, train_station.code))
+                cursor.executemany(f"UPDATE {table_name} SET {column_name}=? WHERE Code=?", updates)
+        finally:
+            connection.close()
 
     async def task_load_geojson_train_lines(self, input_path: pathlib.Path) -> None:
         df: geopandas.GeoDataFrame = geopandas.read_file(input_path, engine="pyogrio", on_invalid="ignore")
@@ -175,6 +180,10 @@ class MainRoutine(ApplicationModulePackage):
             item.tags["OBJECTID"] = str(i.OBJECTID)
             self.train_line_geometries.append(item)
 
+        self.train_line_geometries = self.split_train_line_geometry_intersection(self.train_line_geometries)
+        self.train_line_geometries = self.split_train_line_geometry_intersection_near_endpoints(self.train_line_geometries)
+        self.train_line_geometries = [segment for line in self.train_line_geometries for segment in self.split_train_line_geometry_direction(line)]
+    
         grouped = defaultdict(list)
         for item in self.train_line_geometries:
             grouped[item.tags["OBJECTID"]].append(item)
@@ -184,10 +193,6 @@ class MainRoutine(ApplicationModulePackage):
             for index, item in enumerate(items):
                 item.identifier = f"{item.tags['OBJECTID']}_{index}"
 
-        self.train_line_geometries = self.split_train_line_geometry_intersection(self.train_line_geometries)
-        self.train_line_geometries = self.split_train_line_geometry_intersection_near_endpoints(self.train_line_geometries)
-        self.train_line_geometries = [segment for line in self.train_line_geometries for segment in self.split_train_line_geometry_direction(line)]
-    
     @staticmethod
     def split_train_line_geometry_intersection(lines: list[TrainLineGeometry]) -> list[TrainLineGeometry]:
         """Split lines at unique point intersections near another line's endpoint."""
@@ -195,6 +200,7 @@ class MainRoutine(ApplicationModulePackage):
             return lines
 
         geometries = [line.EPSG_4326 for line in lines]
+        endpoints_3857 = [(line.start.vertex.EPSG_3857, line.end.vertex.EPSG_3857) for line in lines]
         tree = shapely.STRtree(geometries)
         split_points: defaultdict[int, list[shapely.Point]] = defaultdict(list)
 
@@ -212,10 +218,10 @@ class MainRoutine(ApplicationModulePackage):
             if intersection.geom_type != "Point":
                 continue
 
-            intersection_point = GeometryPoint.from_coordinate(EPSG_Type.EPSG_4326, intersection.coords[0])
+            intersection_point = GeometryPoint.from_coordinate(EPSG_Type.EPSG_4326, intersection.coords[0]).EPSG_3857
             if min(
-                intersection_point.EPSG_3857.distance(line_a.start.vertex.EPSG_3857),
-                intersection_point.EPSG_3857.distance(line_a.end.vertex.EPSG_3857),
+                intersection_point.distance(endpoints_3857[line_a_index][0]),
+                intersection_point.distance(endpoints_3857[line_a_index][1]),
             ) <= x02_MAXIMUM_DISPLACEMENT_METRE_LINE_TO_LINE:
                 split_points[line_b_index].append(intersection)
 
@@ -239,9 +245,8 @@ class MainRoutine(ApplicationModulePackage):
                 shapely.ops.substring(geometry, start, end)
                 for start, end in zip(boundaries, boundaries[1:])
             ]
-            for segment_index, segment in enumerate(segments):
+            for segment in segments:
                 split_line = TrainLineGeometry(EPSG_Type.EPSG_4326, list(segment.coords))
-                split_line.identifier = f"{line.identifier}_{segment_index}" if line.identifier else ""
                 split_line.tags.update(line.tags)
                 result.append(split_line)
 
@@ -255,6 +260,10 @@ class MainRoutine(ApplicationModulePackage):
 
         geometries_4326 = [line.EPSG_4326 for line in lines]
         geometries_3857 = [line.EPSG_3857 for line in lines]
+        endpoints_3857 = [
+            (shapely.Point(geometry.coords[0]), shapely.Point(geometry.coords[-1]))
+            for geometry in geometries_3857
+        ]
         split_points: defaultdict[int, list[shapely.Point]] = defaultdict(list)
         tree = shapely.STRtree(geometries_3857)
 
@@ -275,9 +284,7 @@ class MainRoutine(ApplicationModulePackage):
                     if nearest.distance(endpoint) > x02_MAXIMUM_DISPLACEMENT_METRE_LINE_TO_LINE:
                         continue
 
-                    line_b_coordinates = list(geometries_3857[line_b_index].coords)
-                    line_b_start = shapely.Point(line_b_coordinates[0])
-                    line_b_end = shapely.Point(line_b_coordinates[-1])
+                    line_b_start, line_b_end = endpoints_3857[line_b_index]
                     if nearest.distance(line_b_start) <= x02_MAXIMUM_DISPLACEMENT_METRE_LINE_TO_LINE:
                         continue
                     if nearest.distance(line_b_end) <= x02_MAXIMUM_DISPLACEMENT_METRE_LINE_TO_LINE:
@@ -310,9 +317,8 @@ class MainRoutine(ApplicationModulePackage):
                 shapely.ops.substring(geometry, start, end)
                 for start, end in zip(boundaries, boundaries[1:])
             ]
-            for segment_index, segment in enumerate(segments):
+            for segment in segments:
                 split_line = TrainLineGeometry(EPSG_Type.EPSG_4326, list(segment.coords))
-                split_line.identifier = f"{line.identifier}_{segment_index}" if line.identifier else ""
                 split_line.tags.update(line.tags)
                 result.append(split_line)
 
@@ -355,8 +361,6 @@ class MainRoutine(ApplicationModulePackage):
         segment.tags.update(line.tags)
         split_geometries.append(segment)
 
-        for index, segment in enumerate(split_geometries):
-            segment.identifier = f"{line.identifier}_{index}" if len(split_geometries) > 1 and line.identifier else line.identifier
         return split_geometries
 
     async def task_export_train_lines_geojson_original(self, output_path: pathlib.Path) -> None:
@@ -366,28 +370,76 @@ class MainRoutine(ApplicationModulePackage):
         df.to_file(output_path, driver="GeoJSON")
 
     async def task_train_lines_merge_1(self) -> None:
-        """Merge uniquely shared, direction-aligned train-line endpoints."""
-        active = list(self.train_line_geometries)
-        merge_again = True
-        while merge_again:
-            merge_again = False
-            endpoint_indices: defaultdict[tuple[float, ...], set[int]] = defaultdict(set)
-            coordinates_by_index: list[list[tuple[float, ...]]] = []
-            for index, line in enumerate(active):
-                coordinates = list(line.EPSG_4326.coords)
-                coordinates_by_index.append(coordinates)
-                endpoint_indices[coordinates[0]].add(index)
-                endpoint_indices[coordinates[-1]].add(index)
+        """Merge aligned shared endpoints unless another line endpoint is nearby."""
+        lines_by_index = dict(enumerate(self.train_line_geometries))
+        order = list(lines_by_index)
+        endpoint_indices: defaultdict[tuple[float, ...], set[int]] = defaultdict(set)
+        coordinates_by_index: dict[int, list[tuple[float, ...]]] = {}
+        endpoint_points: dict[tuple[int, int], shapely.Point] = {}
+        endpoint_cells: dict[tuple[int, int], tuple[int, int]] = {}
+        endpoint_grid: defaultdict[tuple[int, int], set[tuple[int, int]]] = defaultdict(set)
+        cell_size = max(x02_MAXIMUM_DISPLACEMENT_METRE_LINE_TO_LINE, 1.0)
+        cell_radius = 1 if x02_MAXIMUM_DISPLACEMENT_METRE_LINE_TO_LINE > 0 else 0
 
-            for reference_index, reference in enumerate(active):
+        def endpoint_cell(point: shapely.Point) -> tuple[int, int]:
+            return int(point.x // cell_size), int(point.y // cell_size)
+
+        def remove_line(index: int) -> None:
+            for endpoint in set((coordinates_by_index[index][0], coordinates_by_index[index][-1])):
+                endpoint_indices[endpoint].discard(index)
+                if not endpoint_indices[endpoint]:
+                    del endpoint_indices[endpoint]
+            for endpoint_index in (0, -1):
+                key = (index, endpoint_index)
+                cell = endpoint_cells.pop(key)
+                endpoint_grid[cell].remove(key)
+                if not endpoint_grid[cell]:
+                    del endpoint_grid[cell]
+                del endpoint_points[key]
+
+        def add_line(index: int, line: TrainLineGeometry) -> None:
+            coordinates = list(line.EPSG_4326.coords)
+            lines_by_index[index] = line
+            coordinates_by_index[index] = coordinates
+            for endpoint_index, coordinate in ((0, coordinates[0]), (-1, coordinates[-1])):
+                endpoint_indices[coordinate].add(index)
+                key = (index, endpoint_index)
+                point = GeometryPoint.from_coordinate(EPSG_Type.EPSG_4326, coordinate).EPSG_3857
+                cell = endpoint_cell(point)
+                endpoint_points[key] = point
+                endpoint_cells[key] = cell
+                endpoint_grid[cell].add(key)
+
+        def has_nearby_endpoint(joint: tuple[float, ...], excluded_indices: set[int]) -> bool:
+            if x02_MAXIMUM_DISPLACEMENT_METRE_LINE_TO_LINE <= 0:
+                return False
+
+            point = GeometryPoint.from_coordinate(EPSG_Type.EPSG_4326, joint).EPSG_3857
+            cell_x, cell_y = endpoint_cell(point)
+            for x_offset in range(-cell_radius, cell_radius + 1):
+                for y_offset in range(-cell_radius, cell_radius + 1):
+                    for key in endpoint_grid.get((cell_x + x_offset, cell_y + y_offset), ()):
+                        if key[0] in excluded_indices:
+                            continue
+                        if point.distance(endpoint_points[key]) <= x02_MAXIMUM_DISPLACEMENT_METRE_LINE_TO_LINE:
+                            return True
+            return False
+
+        for index, line in lines_by_index.items():
+            add_line(index, line)
+
+        while True:
+            merge_again = False
+            for reference_index in order:
+                reference = lines_by_index[reference_index]
                 reference_coordinates = coordinates_by_index[reference_index]
                 for joint_index, joint in ((0, reference_coordinates[0]), (-1, reference_coordinates[-1])):
                     candidate_indices = endpoint_indices[joint] - {reference_index}
                     if len(candidate_indices) != 1:
                         continue
 
-                    candidate_index = candidate_indices.pop()
-                    candidate = active[candidate_index]
+                    candidate_index = next(iter(candidate_indices))
+                    candidate = lines_by_index[candidate_index]
                     candidate_coordinates = list(coordinates_by_index[candidate_index])
                     if joint_index == 0:
                         if joint == candidate_coordinates[0]:
@@ -418,71 +470,95 @@ class MainRoutine(ApplicationModulePackage):
                         x03_MAXIMUM_ANGLE_DEGREE,
                     ):
                         continue
+                    if has_nearby_endpoint(joint, {reference_index, candidate_index}):
+                        continue
 
                     combined = TrainLineGeometry(EPSG_Type.EPSG_4326, coordinates)
                     combined.identifier = reference.identifier or candidate.identifier
                     combined.tags.update(reference.tags)
                     combined.tags.update(candidate.tags)
-                    active.pop(candidate_index)
-                    if candidate_index < reference_index:
-                        reference_index -= 1
-                    active[reference_index] = combined
+                    reference_position = order.index(reference_index)
+                    candidate_position = order.index(candidate_index)
+                    target_index = reference_index if reference_position < candidate_position else candidate_index
+                    removed_index = candidate_index if target_index == reference_index else reference_index
+                    remove_line(reference_index)
+                    remove_line(candidate_index)
+                    order.remove(removed_index)
+                    add_line(target_index, combined)
                     merge_again = True
                     break
                 if merge_again:
                     break
+            if not merge_again:
+                break
 
-        self.train_line_geometries = active
+        self.train_line_geometries = [lines_by_index[index] for index in order]
 
     async def task_train_lines_merge_2(self) -> None:
         """Merge uniquely matched train-line endpoints within displacement and angle tolerances."""
-        active = list(self.train_line_geometries)
-        merged:bool = True
-        while merged:
-            coordinates_by_index = [list(line.EPSG_4326.coords) for line in active]
-            endpoint_keys: list[tuple[int, int]] = []
-            endpoint_points: list[shapely.Point] = []
-            for line_index, coordinates in enumerate(coordinates_by_index):
-                for endpoint_index, coordinate_index in ((0, 0), (-1, -1)):
-                    endpoint_keys.append((line_index, endpoint_index))
-                    endpoint_points.append(
-                        GeometryPoint.from_coordinate(
-                            EPSG_Type.EPSG_4326,
-                            coordinates[coordinate_index],
-                        ).EPSG_3857
-                    )
+        lines_by_index = dict(enumerate(self.train_line_geometries))
+        order = list(lines_by_index)
+        coordinates_by_index: dict[int, list[tuple[float, ...]]] = {}
+        endpoint_points: dict[tuple[int, int], shapely.Point] = {}
+        endpoint_cells: dict[tuple[int, int], tuple[int, int]] = {}
+        endpoint_grid: defaultdict[tuple[int, int], set[tuple[int, int]]] = defaultdict(set)
+        cell_size = max(x02_MAXIMUM_DISPLACEMENT_METRE_LINE_TO_LINE, 1.0)
+        cell_radius = 1 if x02_MAXIMUM_DISPLACEMENT_METRE_LINE_TO_LINE > 0 else 0
 
+        def endpoint_cell(point: shapely.Point) -> tuple[int, int]:
+            return int(point.x // cell_size), int(point.y // cell_size)
+
+        def update_line(index: int, line: TrainLineGeometry, add: bool) -> None:
+            if not add:
+                for endpoint_index in (0, -1):
+                    key = (index, endpoint_index)
+                    cell = endpoint_cells.pop(key)
+                    endpoint_grid[cell].remove(key)
+                    if not endpoint_grid[cell]:
+                        del endpoint_grid[cell]
+                    del endpoint_points[key]
+                del coordinates_by_index[index]
+                return
+
+            coordinates = list(line.EPSG_4326.coords)
+            coordinates_by_index[index] = coordinates
+            for endpoint_index, coordinate in ((0, coordinates[0]), (-1, coordinates[-1])):
+                key = (index, endpoint_index)
+                point = GeometryPoint.from_coordinate(EPSG_Type.EPSG_4326, coordinate).EPSG_3857
+                cell = endpoint_cell(point)
+                endpoint_points[key] = point
+                endpoint_cells[key] = cell
+                endpoint_grid[cell].add(key)
+
+        for line_index, line in lines_by_index.items():
+            update_line(line_index, line, True)
+
+        while True:
+            endpoint_keys = [(line_index, endpoint_index) for line_index in order for endpoint_index in (0, -1)]
+            key_order = {key: index for index, key in enumerate(endpoint_keys)}
             endpoint_matches: defaultdict[tuple[int, int], list[tuple[tuple[int, int], float]]] = defaultdict(list)
-            if endpoint_points:
-                endpoint_tree = shapely.STRtree(endpoint_points)
-                for left_index, left_point in enumerate(endpoint_points):
-                    left_key = endpoint_keys[left_index]
-                    candidate_indices = sorted(
-                        int(index)
-                        for index in endpoint_tree.query(
-                            left_point.buffer(x02_MAXIMUM_DISPLACEMENT_METRE_LINE_TO_LINE)
-                        )
-                    )
-                    for right_index in candidate_indices:
-                        if right_index <= left_index:
-                            continue
-
-                        right_key = endpoint_keys[right_index]
-                        if left_key[0] == right_key[0]:
-                            continue
-
-                        right_point = endpoint_points[right_index]
-                        distance = left_point.distance(right_point)
-                        if distance <= x02_MAXIMUM_DISPLACEMENT_METRE_LINE_TO_LINE:
-                            endpoint_matches[left_key].append((right_key, distance))
-                            endpoint_matches[right_key].append((left_key, distance))
+            for left_index, left_key in enumerate(endpoint_keys):
+                left_point = endpoint_points[left_key]
+                cell_x, cell_y = endpoint_cells[left_key]
+                candidate_keys = set()
+                for x_offset in range(-cell_radius, cell_radius + 1):
+                    for y_offset in range(-cell_radius, cell_radius + 1):
+                        candidate_keys.update(endpoint_grid.get((cell_x + x_offset, cell_y + y_offset), ()))
+                candidate_indices = sorted(key_order[key] for key in candidate_keys if key_order[key] > left_index and key[0] != left_key[0])
+                for right_index in candidate_indices:
+                    right_key = endpoint_keys[right_index]
+                    right_point = endpoint_points[right_key]
+                    distance = left_point.distance(right_point)
+                    if distance <= x02_MAXIMUM_DISPLACEMENT_METRE_LINE_TO_LINE:
+                        endpoint_matches[left_key].append((right_key, distance))
+                        endpoint_matches[right_key].append((left_key, distance))
 
             merged = False
             for left_key, candidates in endpoint_matches.items():
                 if len(candidates) != 1:
                     continue
                 right_key, distance = candidates[0]
-                if left_key >= right_key:
+                if key_order[left_key] >= key_order[right_key]:
                     continue
                 reverse_candidates = endpoint_matches[right_key]
                 if len(reverse_candidates) != 1 or reverse_candidates[0][0] != left_key:
@@ -534,36 +610,42 @@ class MainRoutine(ApplicationModulePackage):
                     continue
 
                 combined = TrainLineGeometry(EPSG_Type.EPSG_4326, coordinates)
-                combined.identifier = active[left_index].identifier or active[right_index].identifier
-                combined.tags.update(active[left_index].tags)
-                combined.tags.update(active[right_index].tags)
-                active[left_index] = combined
-                active.pop(right_index)
+                combined.identifier = lines_by_index[left_index].identifier or lines_by_index[right_index].identifier
+                combined.tags.update(lines_by_index[left_index].tags)
+                combined.tags.update(lines_by_index[right_index].tags)
+                update_line(left_index, lines_by_index[left_index], False)
+                update_line(right_index, lines_by_index[right_index], False)
+                order.remove(right_index)
+                lines_by_index[left_index] = combined
+                update_line(left_index, combined, True)
                 merged = True
                 break
 
-        self.train_line_geometries = active
+            if not merged:
+                break
+
+        self.train_line_geometries = [lines_by_index[index] for index in order]
 
     async def task_train_lines_assign_train_stations(self) -> None:
-        arguments = [(geometry, self.train_stations) for geometry in self.train_line_geometries]
-        worker_pool = WorkerPool()
-        try:
-            futures = worker_pool.submit_chunks(self.task_train_line_assign_train_stations, arguments)
-            assigned_geometries: list[TrainLineGeometry] = []
-            for future in futures:
-                result = future.result()
-                if isinstance(result, BaseException):
-                    raise result
-                assigned_geometries.extend(result)
-            self.train_line_geometries = assigned_geometries
-        finally:
-            worker_pool.shutdown()
+        station_index = TrainStationSpatialIndex(self.train_stations)
+        self.train_line_geometries = [
+            self.task_train_line_assign_train_stations((geometry, self.train_stations), station_index)
+            for geometry in self.train_line_geometries
+        ]
 
     @staticmethod
-    def task_train_line_assign_train_stations(args: tuple[TrainLineGeometry, list[TrainStation]]) -> TrainLineGeometry:
+    def task_train_line_assign_train_stations(
+        args: tuple[TrainLineGeometry, list[TrainStation]],
+        station_index: TrainStationSpatialIndex | None = None,
+    ) -> TrainLineGeometry:
         geometry, train_stations = args
-        start_stations: list[TrainStationDistance] = TrainLineGeometry.nearest_train_stations(train_stations, geometry.start.vertex, x02_MAXIMUM_DISPLACEMENT_METRE_LINE_TO_STATION)
-        end_stations: list[TrainStationDistance] = TrainLineGeometry.nearest_train_stations(train_stations, geometry.end.vertex, x02_MAXIMUM_DISPLACEMENT_METRE_LINE_TO_STATION)
+        station_index = station_index or TrainStationSpatialIndex(train_stations)
+        start_stations: list[TrainStationDistance] = TrainLineGeometry.nearest_train_stations(
+            train_stations, geometry.start.vertex, x02_MAXIMUM_DISPLACEMENT_METRE_LINE_TO_STATION, station_index
+        )
+        end_stations: list[TrainStationDistance] = TrainLineGeometry.nearest_train_stations(
+            train_stations, geometry.end.vertex, x02_MAXIMUM_DISPLACEMENT_METRE_LINE_TO_STATION, station_index
+        )
         if not start_stations and not end_stations:
             return geometry
         elif not start_stations:
@@ -575,9 +657,10 @@ class MainRoutine(ApplicationModulePackage):
             if common_lines:
                 starts: dict[str, TrainStationDistance] = {i.station.line: i for i in start_stations}
                 ends: dict[str, TrainStationDistance] = {i.station.line: i for i in end_stations}
+                start_line_order = {item.station.line: index for index, item in enumerate(start_stations) if item.station.line in common_lines}
 
                 candidates: list[tuple[float, TrainStationDistance, TrainStationDistance]] = []
-                for line in common_lines:
+                for line in sorted(common_lines, key=lambda item: start_line_order[item], reverse=True):
                     start = starts.get(line)
                     end = ends.get(line)
                     candidates.append((start.distance + end.distance, start, end))

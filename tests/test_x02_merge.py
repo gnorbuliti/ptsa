@@ -1,8 +1,13 @@
 import asyncio
+import pathlib
+import sqlite3
 from unittest.mock import patch
+
+import pytest
 
 from ptsa.geospatial.geometry.enumeration import EPSG_Type
 from ptsa.modules.sg.containers.train_line import TrainLineGeometry
+from ptsa.modules.sg.containers.train_station import TrainStation, TrainStationGeometry
 from ptsa.modules.sg.x02 import MainRoutine, TaskType
 
 
@@ -53,3 +58,135 @@ def test_merge_2_does_not_merge_an_ambiguous_endpoint() -> None:
     _run_scheduled_merge(routine)
 
     assert len(routine.train_line_geometries) == 3
+
+
+def test_merge_2_includes_distance_boundary_but_rejects_points_outside_it() -> None:
+    for gap, expected_count in ((4.0, 1), (4.0001, 2)):
+        routine = MainRoutine()
+        routine.train_line_geometries = [
+            TrainLineGeometry(EPSG_Type.EPSG_3857, [(0.0, 0.0), (100.0, 0.0)]),
+            TrainLineGeometry(EPSG_Type.EPSG_3857, [(100.0 + gap, 0.0), (200.0 + gap, 0.0)]),
+        ]
+
+        asyncio.run(routine.task_train_lines_merge_2())
+
+        assert len(routine.train_line_geometries) == expected_count
+
+
+def test_merge_1_reverses_candidate_and_preserves_tag_precedence() -> None:
+    reference = TrainLineGeometry(EPSG_Type.EPSG_4326, [(0.0, 0.0), (0.001, 0.0)])
+    reference.identifier = "reference"
+    reference.tags["source"] = "reference"
+    candidate = TrainLineGeometry(EPSG_Type.EPSG_4326, [(0.002, 0.0), (0.001, 0.0)])
+    candidate.identifier = "candidate"
+    candidate.tags["source"] = "candidate"
+    routine = MainRoutine()
+    routine.train_line_geometries = [reference, candidate]
+
+    asyncio.run(routine.task_train_lines_merge_1())
+
+    assert len(routine.train_line_geometries) == 1
+    merged = routine.train_line_geometries[0]
+    assert list(merged.EPSG_4326.coords) == [(0.0, 0.0), (0.001, 0.0), (0.002, 0.0)]
+    assert merged.identifier == "reference"
+    assert merged.tags["source"] == "candidate"
+
+
+def test_merge_1_does_not_merge_an_ambiguous_shared_endpoint() -> None:
+    routine = MainRoutine()
+    routine.train_line_geometries = [
+        TrainLineGeometry(EPSG_Type.EPSG_4326, [(-0.001, 0.0), (0.0, 0.0)]),
+        TrainLineGeometry(EPSG_Type.EPSG_4326, [(0.0, 0.0), (0.001, 0.0)]),
+        TrainLineGeometry(EPSG_Type.EPSG_4326, [(0.0, 0.0), (0.0, 0.001)]),
+    ]
+
+    asyncio.run(routine.task_train_lines_merge_1())
+
+    assert len(routine.train_line_geometries) == 3
+
+
+@pytest.mark.parametrize(("nearby_gap", "expected_count"), ((3.9, 3), (4.1, 2)))
+def test_merge_1_preserves_shared_endpoint_near_another_line_endpoint(
+    nearby_gap: float,
+    expected_count: int,
+) -> None:
+    routine = MainRoutine()
+    routine.train_line_geometries = [
+        TrainLineGeometry(EPSG_Type.EPSG_3857, [(-100.0, 0.0), (0.0, 0.0)]),
+        TrainLineGeometry(EPSG_Type.EPSG_3857, [(0.0, 0.0), (100.0, 0.0)]),
+        TrainLineGeometry(EPSG_Type.EPSG_3857, [(0.0, nearby_gap), (0.0, 100.0)]),
+    ]
+
+    asyncio.run(routine.task_train_lines_merge_1())
+
+    assert len(routine.train_line_geometries) == expected_count
+
+
+def test_station_polygon_code_index_preserves_order_and_multiplicity() -> None:
+    routine = MainRoutine()
+    station_a = TrainStation(("A", "L1", "", "Alpha", "", "", "", "", "", 0.0, 0.0, 0))
+    station_b = TrainStation(("B", "L2", "", "Beta", "", "", "", "", "", 0.0, 0.0, 0))
+    polygon_a = TrainStationGeometry(EPSG_Type.EPSG_4326, [[(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 0.0)]])
+    polygon_a.codes = {"A", "B"}
+    polygon_b = TrainStationGeometry(EPSG_Type.EPSG_4326, [[(2.0, 0.0), (3.0, 0.0), (3.0, 1.0), (2.0, 0.0)]])
+    polygon_b.codes = {"A"}
+    routine.train_stations = [station_a, station_b]
+    routine.train_station_geometries = [polygon_a, polygon_b]
+
+    asyncio.run(routine.task_train_stations_assign_geometry())
+
+    assert station_a.polygons == [polygon_a, polygon_b]
+    assert station_b.polygons == [polygon_a]
+
+
+def test_station_database_export_updates_geometry_and_empty_rows(tmp_path: pathlib.Path) -> None:
+    database_path = tmp_path / "stations.sqlite"
+    with sqlite3.connect(database_path) as connection:
+        connection.execute("CREATE TABLE TrainStation (Code TEXT PRIMARY KEY)")
+        connection.executemany("INSERT INTO TrainStation (Code) VALUES (?)", [("A",), ("B",)])
+
+    routine = MainRoutine()
+    station_a = TrainStation(("A", "L1", "", "Alpha", "", "", "", "", "", 0.0, 0.0, 0))
+    station_a.polygons.append(
+        TrainStationGeometry(
+            EPSG_Type.EPSG_4326,
+            [[(1.0, 2.0), (3.0, 2.0), (3.0, 4.0), (1.0, 2.0)]],
+        )
+    )
+    station_b = TrainStation(("B", "L2", "", "Beta", "", "", "", "", "", 0.0, 0.0, 0))
+    routine.train_stations = [station_a, station_b]
+
+    asyncio.run(routine.task_export_train_station_database(str(database_path)))
+
+    with sqlite3.connect(database_path) as connection:
+        actual = dict(connection.execute("SELECT Code, Geometry FROM TrainStation"))
+        columns = [row[1] for row in connection.execute("PRAGMA table_info(TrainStation)")]
+
+    assert "Geometry" in columns
+    assert actual["A"] == "2.0,1.0,2.0,3.0,4.0,3.0,2.0,1.0"
+    assert actual["B"] == ""
+
+
+def test_station_database_export_rolls_back_schema_and_updates_on_failure(tmp_path: pathlib.Path) -> None:
+    database_path = tmp_path / "stations.sqlite"
+    with sqlite3.connect(database_path) as connection:
+        connection.execute("CREATE TABLE TrainStation (Code TEXT PRIMARY KEY)")
+        connection.executemany("INSERT INTO TrainStation (Code) VALUES (?)", [("A",), ("B",)])
+        connection.execute(
+            "CREATE TRIGGER reject_station_b BEFORE UPDATE ON TrainStation "
+            "WHEN OLD.Code = 'B' BEGIN SELECT RAISE(ABORT, 'rejected'); END"
+        )
+
+    routine = MainRoutine()
+    routine.train_stations = [
+        TrainStation(("A", "L1", "", "Alpha", "", "", "", "", "", 0.0, 0.0, 0)),
+        TrainStation(("B", "L2", "", "Beta", "", "", "", "", "", 0.0, 0.0, 0)),
+    ]
+
+    with pytest.raises(sqlite3.IntegrityError, match="rejected"):
+        asyncio.run(routine.task_export_train_station_database(str(database_path)))
+
+    with sqlite3.connect(database_path) as connection:
+        columns = [row[1] for row in connection.execute("PRAGMA table_info(TrainStation)")]
+
+    assert "Geometry" not in columns
