@@ -3,6 +3,7 @@ import pathlib
 import sqlite3
 from unittest.mock import patch
 
+import geopandas
 import pytest
 
 from ptsa.geospatial.geometry.enumeration import EPSG_Type
@@ -173,6 +174,24 @@ def test_station_polygon_code_index_preserves_order_and_multiplicity() -> None:
 
     assert station_a.polygons == [polygon_a, polygon_b]
     assert station_b.polygons == [polygon_a]
+
+
+def test_processed_train_line_export_reports_only_unique_geometries(tmp_path: pathlib.Path) -> None:
+    first = TrainLineGeometry(EPSG_Type.EPSG_4326, [(0.0, 0.0), (1.0, 0.0)])
+    first.identifier = "1_0"
+    duplicate = TrainLineGeometry(EPSG_Type.EPSG_4326, [(0.0, 0.0), (1.0, 0.0)])
+    duplicate.identifier = "1_1"
+    distinct = TrainLineGeometry(EPSG_Type.EPSG_4326, [(0.0, 1.0), (1.0, 1.0)])
+    distinct.identifier = "1_2"
+    routine = MainRoutine()
+    routine.train_line_geometries = [distinct, duplicate, first]
+    output_path = tmp_path / "processed.geojson"
+
+    asyncio.run(routine.task_export_train_lines_geojson_processed(output_path))
+
+    exported = geopandas.read_file(output_path)
+    assert len(exported) == 2
+    assert exported["id"].tolist() == ["1_0", "1_2"]
 
 
 def test_station_database_export_updates_geometry_and_empty_rows(tmp_path: pathlib.Path) -> None:

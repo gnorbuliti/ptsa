@@ -4,6 +4,7 @@ import geographiclib.geodesic
 
 from ptsa.geospatial.geometry.enumeration import EPSG_Type
 from ptsa.modules.sg.containers.train_line import TrainLineGeometry
+from ptsa.modules.sg.containers.train_station import TrainStationGeometry
 from ptsa.modules.sg.x02 import MainRoutine
 
 
@@ -48,6 +49,49 @@ def test_split_train_line_geometry_keeps_straight_line_intact() -> None:
 
     assert len(segments) == 1
     assert list(segments[0].EPSG_4326.coords) == list(line.EPSG_4326.coords)
+
+
+def test_split_train_line_geometry_removes_portion_through_station() -> None:
+    line = TrainLineGeometry(EPSG_Type.EPSG_4326, [(0.0, 0.0), (0.001, 0.0)])
+    line.tags["OBJECTID"] = "line-1"
+    station = TrainStationGeometry(
+        EPSG_Type.EPSG_4326,
+        [[(0.0004, -0.0001), (0.0006, -0.0001), (0.0006, 0.0001), (0.0004, 0.0001), (0.0004, -0.0001)]],
+    )
+    routine = MainRoutine()
+    routine.train_station_geometries = [station]
+
+    segments = routine.split_train_line_geometry_passing_through_train_station(line)
+
+    assert [list(segment.EPSG_4326.coords) for segment in segments] == [
+        [(0.0, 0.0), (0.0004, 0.0)],
+        [(0.0006, 0.0), (0.001, 0.0)],
+    ]
+    assert all(segment.tags == line.tags for segment in segments)
+
+
+def test_split_train_line_geometry_keeps_line_that_only_touches_station() -> None:
+    line = TrainLineGeometry(EPSG_Type.EPSG_4326, [(0.0, 0.0), (0.001, 0.0)])
+    station = TrainStationGeometry(
+        EPSG_Type.EPSG_4326,
+        [[(0.0005, 0.0), (0.0006, 0.0001), (0.0004, 0.0001), (0.0005, 0.0)]],
+    )
+    routine = MainRoutine()
+    routine.train_station_geometries = [station]
+
+    assert routine.split_train_line_geometry_passing_through_train_station(line) == [line]
+
+
+def test_split_train_line_geometry_keeps_line_with_endpoint_in_station() -> None:
+    line = TrainLineGeometry(EPSG_Type.EPSG_4326, [(0.0005, 0.0), (0.001, 0.0)])
+    station = TrainStationGeometry(
+        EPSG_Type.EPSG_4326,
+        [[(0.0004, -0.0001), (0.0006, -0.0001), (0.0006, 0.0001), (0.0004, 0.0001), (0.0004, -0.0001)]],
+    )
+    routine = MainRoutine()
+    routine.train_station_geometries = [station]
+
+    assert routine.split_train_line_geometry_passing_through_train_station(line) == [line]
 
 
 def test_split_train_line_geometry_uses_fifteen_degree_turn_threshold() -> None:

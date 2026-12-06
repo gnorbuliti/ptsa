@@ -205,7 +205,7 @@ class MainRoutine(ApplicationModulePackage):
         tree = shapely.STRtree(geometries)
         split_points: defaultdict[int, list[shapely.Point]] = defaultdict(list)
 
-        for line_a_index, line_a in enumerate(lines):
+        for line_a_index, _ in enumerate(lines):
             intersecting_line_indices = [int(line_b_index) for line_b_index in tree.query(geometries[line_a_index], predicate="intersects") if line_a_index != line_b_index]
             if len(intersecting_line_indices) != 1:
                 continue
@@ -351,9 +351,37 @@ class MainRoutine(ApplicationModulePackage):
 
         return split_geometries
 
-    @staticmethod
-    def split_train_line_geometry_passing_through_train_station(line: TrainLineGeometry) -> list[TrainLineGeometry]:
-        pass
+    def split_train_line_geometry_passing_through_train_station(self, line: TrainLineGeometry) -> list[TrainLineGeometry]:
+        geometry = line.EPSG_4326
+        endpoints = (shapely.Point(geometry.coords[0]), shapely.Point(geometry.coords[-1]))
+        station_polygons: list[shapely.Polygon] = []
+
+        for station in self.train_station_geometries:
+            polygon = station.EPSG_4326
+            if polygon.covers(endpoints[0]) or polygon.covers(endpoints[1]):
+                continue
+
+            intersection = geometry.intersection(polygon)
+            if intersection.difference(polygon.boundary).length == 0:
+                continue
+            station_polygons.append(polygon)
+
+        if not station_polygons:
+            return [line]
+
+        remainder = geometry
+        for polygon in station_polygons:
+            remainder = remainder.difference(polygon)
+
+        result: list[TrainLineGeometry] = []
+        for segment in shapely.get_parts(remainder):
+            if segment.geom_type != "LineString" or segment.is_empty or len(segment.coords) < 2:
+                continue
+            split_line = TrainLineGeometry(EPSG_Type.EPSG_4326, list(segment.coords))
+            split_line.tags.update(line.tags)
+            result.append(split_line)
+
+        return result
 
     async def task_export_train_lines_geojson_original(self, output_path: pathlib.Path) -> None:
         output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -745,6 +773,8 @@ class MainRoutine(ApplicationModulePackage):
             )
         ]
         df = geopandas.GeoDataFrame(data, crs="EPSG:4326")
+        wkb = df.geometry.to_wkb()
+        df = df.loc[~wkb.duplicated()].copy()
         df.to_file(output_path, driver="GeoJSON")
 
     @staticmethod
