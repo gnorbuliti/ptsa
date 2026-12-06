@@ -47,6 +47,11 @@ class TimeTracker:
         self._start_time = None
         self._start_epoch = None
 
+    def print_message(self, message: str) -> None:
+        if not self.is_running:
+            raise RuntimeError("Cannot print a message when the time tracker is not running")
+        print(f"{self._title} | {message}", flush=True)
+
     def _format_duration(self, duration_second: float) -> str:
         if duration_second < 60:
             value, unit = duration_second, "second"

@@ -43,7 +43,7 @@ class ApplicationModulePackage[T]:
             await asyncio.create_task(task(*args))
             return stageCAT
 
-        print(f"Adding task [{str(stageCAT)}]...")
+        self.tracker.print_message(f"Adding task [{str(stageCAT)}]...")
         self.tasks.append(asyncio.create_task(wrapper()))
 
     async def task_next(self) -> set[T] | None:

@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
+import pytest
+
 from ptsa.workflow.time_tracker import TimeTracker
 
 
@@ -41,3 +43,21 @@ def test_duration_uses_days_from_one_day() -> None:
     tracker = TimeTracker()
 
     assert tracker._format_duration(172800) == "2.00 days"
+
+
+def test_print_message_while_running(capsys) -> None:
+    tracker = TimeTracker(interval_second=60)
+    tracker.start("test")
+    try:
+        tracker.print_message("progress")
+    finally:
+        tracker.stop()
+
+    assert "test | progress" in capsys.readouterr().out
+
+
+def test_print_message_requires_running_tracker() -> None:
+    tracker = TimeTracker()
+
+    with pytest.raises(RuntimeError, match="Cannot print a message when the time tracker is not running"):
+        tracker.print_message("progress")

@@ -364,7 +364,7 @@ class MainRoutine(ApplicationModulePackage):
         active = list(self.train_line_geometries)
         merged:bool = True
         while merged:
-            print(merged)
+            self.tracker.print_message(f"Merging train lines, remaining count: {len(active)}")
             coordinates_by_index = [list(line.EPSG_4326.coords) for line in active]
             endpoints: list[tuple[tuple[int, int], GeometryPoint]] = []
             for line_index, coordinates in enumerate(coordinates_by_index):
@@ -450,6 +450,7 @@ class MainRoutine(ApplicationModulePackage):
                 active[left_index] = combined
                 active.pop(right_index)
                 merged = True
+                break
 
         self.train_line_geometries = active
 
