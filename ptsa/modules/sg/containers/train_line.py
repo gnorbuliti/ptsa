@@ -55,6 +55,7 @@ class TrainLineGeometry(GeometryLineString):
         super().__init__(EPSG, coordinates)
         self.start_station: TrainStation | None = None
         self.end_station: TrainStation | None = None
+        self.identifier_lineage: set[str] = set()
 
     def simplify_geometry(self, tolerance_metre: float) -> None:
         item: GeometryLineString = self.simplify(tolerance_metre)

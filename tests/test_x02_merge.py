@@ -178,11 +178,14 @@ def test_station_polygon_code_index_preserves_order_and_multiplicity() -> None:
 
 def test_processed_train_line_export_reports_only_unique_geometries(tmp_path: pathlib.Path) -> None:
     first = TrainLineGeometry(EPSG_Type.EPSG_4326, [(0.0, 0.0), (1.0, 0.0)])
-    first.identifier = "1_0"
+    first.identifier = "2"
+    first.identifier_lineage = {"2"}
     duplicate = TrainLineGeometry(EPSG_Type.EPSG_4326, [(0.0, 0.0), (1.0, 0.0)])
-    duplicate.identifier = "1_1"
+    duplicate.identifier = "2"
+    duplicate.identifier_lineage = {"2"}
     distinct = TrainLineGeometry(EPSG_Type.EPSG_4326, [(0.0, 1.0), (1.0, 1.0)])
-    distinct.identifier = "1_2"
+    distinct.identifier = "10"
+    distinct.identifier_lineage = {"10"}
     routine = MainRoutine()
     routine.train_line_geometries = [distinct, duplicate, first]
     output_path = tmp_path / "processed.geojson"
@@ -191,7 +194,54 @@ def test_processed_train_line_export_reports_only_unique_geometries(tmp_path: pa
 
     exported = geopandas.read_file(output_path)
     assert len(exported) == 2
-    assert exported["id"].tolist() == ["1_0", "1_2"]
+    assert all(str(identifier).isdigit() for identifier in exported["id"])
+    assert [int(identifier) for identifier in exported["id"]] == [2, 10]
+
+
+def test_processed_train_line_export_assigns_unique_ids_to_duplicate_lineages(tmp_path: pathlib.Path) -> None:
+    first = TrainLineGeometry(EPSG_Type.EPSG_4326, [(0.0, 0.0), (1.0, 0.0)])
+    first.identifier = "1_0"
+    first.identifier_lineage = {"1_0"}
+    branch = TrainLineGeometry(EPSG_Type.EPSG_4326, [(0.0, 0.0), (1.0, 0.001)])
+    branch.identifier = "1_0"
+    branch.identifier_lineage = {"1_0"}
+    routine = MainRoutine()
+    routine.train_line_geometries = [branch, first]
+    output_path = tmp_path / "processed.geojson"
+
+    asyncio.run(routine.task_export_train_lines_geojson_processed(output_path))
+
+    exported = geopandas.read_file(output_path)
+    assert len(exported) == 2
+    assert len(set(exported["id"])) == 2
+    assert all(str(identifier).isdigit() for identifier in exported["id"])
+
+
+def test_normalize_train_line_identifiers_is_independent_of_input_order() -> None:
+    first = TrainLineGeometry(EPSG_Type.EPSG_4326, [(0.0, 0.0), (1.0, 0.0)])
+    first.identifier = "1_0"
+    first.identifier_lineage = {"1_0"}
+    second = TrainLineGeometry(EPSG_Type.EPSG_4326, [(0.0, 0.0), (1.0, 0.001)])
+    second.identifier = "1_0"
+    second.identifier_lineage = {"1_0"}
+
+    forward = [first, second]
+    MainRoutine.normalize_train_line_identifiers(forward)
+    forward_ids = {tuple(line.EPSG_4326.coords): line.identifier for line in forward}
+
+    first_copy = TrainLineGeometry(EPSG_Type.EPSG_4326, [(0.0, 0.0), (1.0, 0.0)])
+    first_copy.identifier = "1_0"
+    first_copy.identifier_lineage = {"1_0"}
+    second_copy = TrainLineGeometry(EPSG_Type.EPSG_4326, [(0.0, 0.0), (1.0, 0.001)])
+    second_copy.identifier = "1_0"
+    second_copy.identifier_lineage = {"1_0"}
+
+    reverse = [second_copy, first_copy]
+    MainRoutine.normalize_train_line_identifiers(reverse)
+    reverse_ids = {tuple(line.EPSG_4326.coords): line.identifier for line in reverse}
+
+    assert forward_ids == reverse_ids
+    assert set(forward_ids.values()) == {"1", "2"}
 
 
 def test_station_database_export_updates_geometry_and_empty_rows(tmp_path: pathlib.Path) -> None:

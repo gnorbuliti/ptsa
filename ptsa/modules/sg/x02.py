@@ -193,6 +193,8 @@ class MainRoutine(ApplicationModulePackage):
         for items in grouped_dict.values():
             for index, item in enumerate(items):
                 item.identifier = f"{item.tags['OBJECTID']}_{index}"
+                item.identifier_lineage = {item.identifier}
+        self.normalize_train_line_identifiers(self.train_line_geometries)
 
     @staticmethod
     def split_train_line_geometry_intersection(lines: list[TrainLineGeometry]) -> list[TrainLineGeometry]:
@@ -242,9 +244,15 @@ class MainRoutine(ApplicationModulePackage):
 
             boundaries = [0.0, *split_distances, length]
             segments = [shapely.ops.substring(geometry, start, end) for start, end in zip(boundaries, boundaries[1:])]
-            for segment in segments:
+            base = str(line.tags.get("OBJECTID") or line.identifier or "unidentified")
+            main, separator, sub = base.rpartition("_")
+            if separator and sub.isdigit():
+                base = main
+            for index, segment in enumerate(segments):
                 split_line = TrainLineGeometry(EPSG_Type.EPSG_4326, list(segment.coords))
                 split_line.tags.update(line.tags)
+                split_line.identifier = f"{base}_{index}"
+                split_line.identifier_lineage = {split_line.identifier}
                 result.append(split_line)
 
         return result
@@ -305,9 +313,15 @@ class MainRoutine(ApplicationModulePackage):
 
             boundaries = [0.0, *split_distances, length]
             segments = [shapely.ops.substring(geometry, start, end) for start, end in zip(boundaries, boundaries[1:])]
-            for segment in segments:
+            base = str(line.tags.get("OBJECTID") or line.identifier or "unidentified")
+            main, separator, sub = base.rpartition("_")
+            if separator and sub.isdigit():
+                base = main
+            for index, segment in enumerate(segments):
                 split_line = TrainLineGeometry(EPSG_Type.EPSG_4326, list(segment.coords))
                 split_line.tags.update(line.tags)
+                split_line.identifier = f"{base}_{index}"
+                split_line.identifier_lineage = {split_line.identifier}
                 result.append(split_line)
 
         return result
@@ -341,12 +355,26 @@ class MainRoutine(ApplicationModulePackage):
 
             segment = TrainLineGeometry(EPSG_Type.EPSG_4326, segment_coordinates)
             segment.tags.update(line.tags)
+            if line.identifier or line.tags.get("OBJECTID"):
+                base = str(line.tags.get("OBJECTID") or line.identifier)
+                main, separator, sub = base.rpartition("_")
+                if separator and sub.isdigit():
+                    base = main
+                segment.identifier = f"{base}_{len(split_geometries)}"
+                segment.identifier_lineage = {segment.identifier}
             split_geometries.append(segment)
             segment_coordinates = [vertex]
 
         segment_coordinates.append(coordinates[-1])
         segment = TrainLineGeometry(EPSG_Type.EPSG_4326, segment_coordinates)
         segment.tags.update(line.tags)
+        if line.identifier or line.tags.get("OBJECTID"):
+            base = str(line.tags.get("OBJECTID") or line.identifier)
+            main, separator, sub = base.rpartition("_")
+            if separator and sub.isdigit():
+                base = main
+            segment.identifier = f"{base}_{len(split_geometries)}"
+            segment.identifier_lineage = {segment.identifier}
         split_geometries.append(segment)
 
         return split_geometries
@@ -379,6 +407,9 @@ class MainRoutine(ApplicationModulePackage):
                 continue
             split_line = TrainLineGeometry(EPSG_Type.EPSG_4326, list(segment.coords))
             split_line.tags.update(line.tags)
+            base = str(line.tags.get("OBJECTID") or line.identifier or "unidentified")
+            split_line.identifier = f"{base}_{len(result)}"
+            split_line.identifier_lineage = {split_line.identifier}
             result.append(split_line)
 
         return result
@@ -494,6 +525,10 @@ class MainRoutine(ApplicationModulePackage):
                         continue
 
                     combined = TrainLineGeometry(EPSG_Type.EPSG_4326, coordinates)
+                    combined.identifier_lineage = (
+                        (reference.identifier_lineage or {reference.identifier})
+                        | (candidate.identifier_lineage or {candidate.identifier})
+                    )
                     combined.identifier = reference.identifier or candidate.identifier
                     combined.tags.update(reference.tags)
                     combined.tags.update(candidate.tags)
@@ -602,7 +637,11 @@ class MainRoutine(ApplicationModulePackage):
                 return None
 
             combined = TrainLineGeometry(EPSG_Type.EPSG_4326, coordinates)
-            combined.identifier = lines_by_index[left_index].identifier or lines_by_index[right_index].identifier
+            combined.identifier_lineage = (
+                (lines_by_index[left_index].identifier_lineage or {lines_by_index[left_index].identifier})
+                | (lines_by_index[right_index].identifier_lineage or {lines_by_index[right_index].identifier})
+            )
+            combined.identifier = MainRoutine.canonical_train_line_identifier(combined.identifier_lineage)
             combined.tags.update(lines_by_index[left_index].tags)
             combined.tags.update(lines_by_index[right_index].tags)
             return combined
@@ -706,6 +745,7 @@ class MainRoutine(ApplicationModulePackage):
                 break
 
         self.train_line_geometries = [lines_by_index[index] for index in order]
+        self.normalize_train_line_identifiers(self.train_line_geometries)
 
     async def task_train_lines_assign_train_stations(self) -> None:
         station_index = TrainStationSpatialIndex(self.train_stations)
@@ -758,6 +798,7 @@ class MainRoutine(ApplicationModulePackage):
 
     async def task_export_train_lines_geojson_processed(self, output_path: pathlib.Path) -> None:
         output_path.parent.mkdir(parents=True, exist_ok=True)
+        self.normalize_train_line_identifiers(self.train_line_geometries)
         data = [
             {
                 "geometry": linestring.EPSG_4326,
@@ -775,7 +816,67 @@ class MainRoutine(ApplicationModulePackage):
         df = geopandas.GeoDataFrame(data, crs="EPSG:4326")
         wkb = df.geometry.to_wkb()
         df = df.loc[~wkb.duplicated()].copy()
+        ordered_indices = sorted(df.index, key=lambda index: int(df.at[index, "id"]))
+        df = df.loc[ordered_indices]
         df.to_file(output_path, driver="GeoJSON")
+
+    @staticmethod
+    def normalize_train_line_identifiers(lines: list[TrainLineGeometry]) -> None:
+        """Assign deterministic, unique identifiers to merged and branched lines."""
+        keyed_lines: list[tuple[str, bytes, TrainLineGeometry]] = []
+        for line in lines:
+            lineage = line.identifier_lineage or ({line.identifier} if line.identifier else set())
+            base = MainRoutine.canonical_train_line_identifier(lineage)
+            keyed_lines.append((base, line.EPSG_4326.wkb, line))
+
+        def numeric_base(identifier: str) -> int | None:
+            main, separator, sub = identifier.rpartition("_")
+            candidate = main if separator and sub.isdigit() else identifier
+            return int(candidate) if candidate.isdigit() else None
+
+        reserved = {
+            numeric_base(base)
+            for base, _, _ in keyed_lines
+            if numeric_base(base) is not None
+        }
+        reserved.discard(None)
+
+        used: set[str] = set()
+        used_numbers: set[int] = set()
+        next_fallback = 0
+        for base, _, line in sorted(
+            keyed_lines,
+            key=lambda item: (
+                numeric_base(item[0]) is None,
+                numeric_base(item[0]) if numeric_base(item[0]) is not None else 0,
+                item[1],
+            ),
+        ):
+            candidate = numeric_base(base)
+            if candidate is not None and candidate not in used_numbers:
+                reconciled = candidate
+            else:
+                if candidate is not None:
+                    reconciled = candidate + 1
+                    while reconciled in reserved or reconciled in used_numbers:
+                        reconciled += 1
+                else:
+                    reconciled = next_fallback
+                    while reconciled in reserved or reconciled in used_numbers:
+                        reconciled += 1
+                    next_fallback = reconciled + 1
+
+            identifier = str(reconciled)
+            line.identifier = identifier
+            used.add(identifier)
+            used_numbers.add(reconciled)
+
+    @staticmethod
+    def canonical_train_line_identifier(lineage: set[str]) -> str:
+        identifiers = {str(identifier) for identifier in lineage if str(identifier)}
+        if not identifiers:
+            return "unidentified"
+        return min(identifiers, key=MainRoutine.train_line_identifier_sort_key)
 
     @staticmethod
     def train_line_identifier_sort_key(identifier: str) -> tuple[int, int | str, int, int | str, str]:
